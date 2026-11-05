@@ -66,8 +66,8 @@ For full documentation visit [documentation.appsonair.com](https://documentation
 
 | | Minimum |
 |---|---|
-| iOS | 15.0 |
-| Xcode | 16.2+ (SPM) · 16+ (CocoaPods) |
+| iOS | 15.0 (tested through iOS 27) |
+| Xcode | 16.2+ (SPM) · 16+ (CocoaPods) · Xcode 27 supported |
 | Swift | 6.2 (SPM) · 5.9 (CocoaPods) |
 | Objective-C | Fully supported via `AOA*` facade classes |
 
@@ -131,6 +131,30 @@ Then run `pod install --repo-update`. If `pod install` fails with
 `could not find compatible versions for pod "AppsOnAir-AppPush"` or
 `Unable to find a specification for AppsOnAir-...`, the `source` lines are missing or your local
 copy of the specs repo is out of date: add them and run `pod repo update`.
+
+#### Xcode 27
+
+Xcode 27 can only build for iOS 15.0 and later. Two pods that `AppsOnAir-AppPush` depends on (`AppsOnAir-Core` and `ReachabilitySwift`) still set iOS 12.0 as their minimum, so `pod install` succeeds but the build fails with:
+
+```
+The iOS Simulator deployment target 'IPHONEOS_DEPLOYMENT_TARGET' is set to 12.0, but the range of supported deployment target versions is 15.0 to 27.x.
+```
+
+Raise every pod's minimum to 15.0 in your `Podfile` (merge this into your existing `post_install` block if you already have one), then run `pod install` again:
+
+```ruby
+post_install do |installer|
+  installer.pods_project.targets.each do |target|
+    target.build_configurations.each do |config|
+      if config.build_settings['IPHONEOS_DEPLOYMENT_TARGET'].to_f < 15.0
+        config.build_settings['IPHONEOS_DEPLOYMENT_TARGET'] = '15.0'
+      end
+    end
+  end
+end
+```
+
+Swift Package Manager users don't need this.
 
 ---
 

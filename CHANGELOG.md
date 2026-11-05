@@ -1,5 +1,6 @@
 ## 1.0.10-beta
 - CocoaPods: CocoaPods Trunk became read-only on 2 December 2026, so this and later versions are published to the [AppsOnAir specs repo](https://github.com/apps-on-air/cocoapods-specs). Add `source 'https://github.com/apps-on-air/cocoapods-specs.git'` and `source 'https://cdn.cocoapods.org/'` to the top of your `Podfile`, then run `pod install --repo-update`. No SDK code changes; Swift Package Manager users need no changes.
+- Supports iOS 27 and Xcode 27. The minimum is still iOS 15. CocoaPods users building with Xcode 27 need a `post_install` step (see README → CocoaPods → Xcode 27).
 
 ## 1.0.9-beta
 - Bumped minimum `AppsOnAir-Core` dependency to `1.3.0` in both SPM (`Package.swift`) and CocoaPods (`AppsOnAir-AppPush.podspec`).
