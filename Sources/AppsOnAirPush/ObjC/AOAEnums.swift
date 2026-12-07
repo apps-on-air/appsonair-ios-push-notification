@@ -101,6 +101,71 @@ public enum AOAPushErrorCode: Int {
     case apnsCallbackNotReceived = 4
 }
 
+// MARK: - AOAInAppDismissReason
+
+/// ObjC-compatible wrapper for InAppDismissReason.
+@objc(AOAInAppDismissReason)
+public enum AOAInAppDismissReason: Int {
+    case action      = 0
+    case closeButton = 1
+    case swipe       = 2
+    case backdrop    = 3
+    case auto        = 4
+    case paused      = 5
+    case expired     = 6
+    case system      = 7
+}
+
+extension InAppDismissReason {
+    var aoaValue: AOAInAppDismissReason {
+        switch self {
+        case .action:      return .action
+        case .closeButton: return .closeButton
+        case .swipe:       return .swipe
+        case .backdrop:    return .backdrop
+        case .auto:        return .auto
+        case .paused:      return .paused
+        case .expired:     return .expired
+        case .system:      return .system
+        }
+    }
+}
+
+// MARK: - AOAInAppErrorCode
+
+/// ObjC-compatible wrapper for InAppError.Code.
+@objc(AOAInAppErrorCode)
+public enum AOAInAppErrorCode: Int {
+    case iamNotEnabled       = 0
+    case fetchFailed         = 1
+    case renderTimeout       = 2
+    case noEligibleMessages  = 3
+    case consentNotGiven     = 4
+    case previewNotFound     = 5
+}
+
+extension InAppError {
+    /// Convert to NSError for ObjC consumption.
+    var nsError: NSError {
+        let code: AOAInAppErrorCode
+        switch self.code {
+        case .iamNotEnabled:      code = .iamNotEnabled
+        case .fetchFailed:        code = .fetchFailed
+        case .renderTimeout:      code = .renderTimeout
+        case .noEligibleMessages: code = .noEligibleMessages
+        case .consentNotGiven:    code = .consentNotGiven
+        case .previewNotFound:    code = .previewNotFound
+        }
+        return NSError(
+            domain: "AOAInAppErrorDomain",
+            code: code.rawValue,
+            userInfo: [NSLocalizedDescriptionKey: message]
+        )
+    }
+}
+
+// MARK: -
+
 extension PushError {
     /// Convert to NSError for ObjC consumption.
     var nsError: NSError {

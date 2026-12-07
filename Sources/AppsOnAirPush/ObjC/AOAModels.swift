@@ -178,3 +178,65 @@ public final class AOAUserChangedState: NSObject {
         self.current = AOAUserState(swift.current)
     }
 }
+
+// MARK: - AOAInAppDisplayEvent
+
+/// ObjC-compatible wrapper for InAppDisplayEvent.
+@objc(AOAInAppDisplayEvent)
+public final class AOAInAppDisplayEvent: NSObject {
+    @objc public let messageId: String
+
+    internal init(_ swift: InAppDisplayEvent) {
+        self.messageId = swift.messageId
+    }
+}
+
+// MARK: - AOAInAppWillDisplayEvent
+
+/// ObjC-compatible wrapper for InAppWillDisplayEvent.
+/// Call `preventDefault()` to suppress display of the message.
+@objc(AOAInAppWillDisplayEvent)
+public final class AOAInAppWillDisplayEvent: NSObject {
+    @objc public let messageId: String
+    private let swiftEvent: InAppWillDisplayEvent
+
+    internal init(_ swift: InAppWillDisplayEvent) {
+        self.messageId  = swift.messageId
+        self.swiftEvent = swift
+    }
+
+    @objc public func preventDefault() {
+        swiftEvent.preventDefault()
+    }
+}
+
+// MARK: - AOAInAppDismissEvent
+
+/// ObjC-compatible wrapper for InAppDismissEvent.
+@objc(AOAInAppDismissEvent)
+public final class AOAInAppDismissEvent: NSObject {
+    @objc public let messageId: String
+    @objc public let reason: AOAInAppDismissReason
+
+    internal init(_ swift: InAppDismissEvent) {
+        self.messageId = swift.messageId
+        self.reason    = swift.reason.aoaValue
+    }
+}
+
+// MARK: - AOAInAppClickEvent
+
+/// ObjC-compatible wrapper for InAppClickEvent.
+@objc(AOAInAppClickEvent)
+public final class AOAInAppClickEvent: NSObject {
+    @objc public let messageId: String
+    @objc public let actionId: String
+    /// URL associated with the action, or nil if none.
+    @objc public let url: String?
+
+    internal init(_ swift: InAppClickEvent) {
+        self.messageId = swift.messageId
+        self.actionId  = swift.actionId
+        self.url       = swift.url
+    }
+}

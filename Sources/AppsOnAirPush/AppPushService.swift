@@ -222,6 +222,16 @@ public final class AppPushService: NSObject {
         // and drives the Session Tracking API (Start/End Session) per its contract.
         AppsOnAirSessionManager.shared.start()
 
+        // Start the In-App Messaging controller — registers foreground observer and
+        // wires child components. Must be called before restoreIAMConfigIfAvailable()
+        // so InAppController is ready to receive the restored config.
+        InAppController.shared.start()
+
+        // If this device already has a valid IAM config from a previous launch (cached
+        // isIAMEnabled + cdnDomains), restore it now so IAM can serve from cache before
+        // the POST /v1/subscriptions response arrives.
+        restoreIAMConfigIfAvailable()
+
         // Fetch the shared device/app metadata snapshot from AppsOnAir_Core.
         // Asynchronous — registrationPayload() falls back to Bundle/UIDevice until it lands.
         AppsOnAirDeviceInfo.prime()
@@ -499,6 +509,10 @@ public final class AppPushService: NSObject {
                         if let sessionId = json["sessionId"] as? String, !sessionId.isEmpty {
                             AppsOnAirSessionManager.shared.adopt(sessionId: sessionId)
                         }
+
+                        // Parse and forward IAM configuration fields returned alongside
+                        // the subscription response (isIAMEnabled, cdnDomains, tags, etc.).
+                        applyIAMSubscriptionConfig(from: json)
                     } else {
                         log("/v1/subscriptions 2xx but no subscriptionId in response", level: .warn)
                     }
