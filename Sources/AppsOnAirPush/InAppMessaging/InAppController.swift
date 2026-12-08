@@ -186,7 +186,7 @@ extension AppPushService {
     /// Parse IAM fields from the /v1/subscriptions response and forward to InAppController.
     internal static func applyIAMSubscriptionConfig(from json: [String: Any]) {
         let config = InAppSubscriptionConfig(
-            isEnabled: json["isIAMEnabled"] as? Bool ?? false,
+            isEnabled: json["isInAppMessagingEnabled"] as? Bool ?? false,
             cdnDomains: json["cdnDomains"] as? [String] ?? [],
             subscriptionTags: json["tags"] as? [String: String] ?? [:],
             sessionCount: json["sessionCount"] as? Int ?? 0,

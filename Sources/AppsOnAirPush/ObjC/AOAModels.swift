@@ -231,12 +231,15 @@ public final class AOAInAppDismissEvent: NSObject {
 public final class AOAInAppClickEvent: NSObject {
     @objc public let messageId: String
     @objc public let actionId: String
+    /// Raw action type string: "CLOSE" | "NEXT_PAGE" | "DEEP_LINK" | "OPEN_URL" | "CUSTOM".
+    @objc public let actionType: String
     /// URL associated with the action, or nil if none.
     @objc public let url: String?
 
     internal init(_ swift: InAppClickEvent) {
-        self.messageId = swift.messageId
-        self.actionId  = swift.actionId
-        self.url       = swift.url
+        self.messageId  = swift.messageId
+        self.actionId   = swift.actionId
+        self.actionType = swift.actionType.rawValue
+        self.url        = swift.url
     }
 }

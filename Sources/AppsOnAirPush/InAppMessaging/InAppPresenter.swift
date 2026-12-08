@@ -496,8 +496,22 @@ extension InAppPresenter: InAppContainerDelegate {
 
     func container(_ vc: InAppContainerViewController, didClickAction actionId: String, url: String?) {
         guard let message = vc.message else { return }
-        currentController?.listener?.iamDidClick(event: InAppClickEvent(messageId: message.id, actionId: actionId, url: url))
-        if let urlString = url, !urlString.isEmpty {
+
+        // Look up the action definition so we can resolve type, URL and custom data.
+        let action       = message.actions?.first(where: { $0.id == actionId })
+        let actionType   = action?.type ?? .close
+        let resolvedURL  = url ?? action?.url   // bridge-provided URL takes precedence
+        let customData   = action?.data
+
+        currentController?.listener?.iamDidClick(event: InAppClickEvent(
+            messageId:  message.id,
+            actionId:   actionId,
+            actionType: actionType,
+            url:        resolvedURL,
+            customData: customData
+        ))
+
+        if let urlString = resolvedURL, !urlString.isEmpty {
             handleURL(urlString)
         }
     }

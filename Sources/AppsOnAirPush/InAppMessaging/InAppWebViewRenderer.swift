@@ -83,8 +83,12 @@ final class InAppWebViewRenderer: NSObject {
         webView.scrollView.backgroundColor  = .clear
         self.webView = webView
 
+        guard let html = message.html, !html.isEmpty else {
+            delegate?.renderer(self, didFailWithError: InAppError(code: .fetchFailed, message: "Message has no HTML content"))
+            return
+        }
         scheduleRenderTimeout()
-        webView.loadHTMLString(message.html, baseURL: nil)
+        webView.loadHTMLString(html, baseURL: nil)
     }
 
     /// Tear down the WebView and cancel any pending timeout.
@@ -368,11 +372,11 @@ extension InAppDismissReason {
     /// Map the reason string sent by the page bridge to the SDK enum.
     init(bridgeReason: String) {
         switch bridgeReason {
-        case "action":      self = .action
-        case "swipe":       self = .swipe
-        case "backdrop":    self = .backdrop
-        case "auto":        self = .auto
-        default:            self = .closeButton
+        case "swipe":        self = .swipe
+        case "backdrop":     self = .backdrop
+        case "auto":         self = .auto
+        case "back_button":  self = .backButton
+        default:             self = .closeButton
         }
     }
 }

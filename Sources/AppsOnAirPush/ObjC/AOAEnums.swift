@@ -106,10 +106,10 @@ public enum AOAPushErrorCode: Int {
 /// ObjC-compatible wrapper for InAppDismissReason.
 @objc(AOAInAppDismissReason)
 public enum AOAInAppDismissReason: Int {
-    case action      = 0
-    case closeButton = 1
-    case swipe       = 2
-    case backdrop    = 3
+    case closeButton = 0
+    case swipe       = 1
+    case backdrop    = 2
+    case backButton  = 3
     case auto        = 4
     case paused      = 5
     case expired     = 6
@@ -119,10 +119,10 @@ public enum AOAInAppDismissReason: Int {
 extension InAppDismissReason {
     var aoaValue: AOAInAppDismissReason {
         switch self {
-        case .action:      return .action
         case .closeButton: return .closeButton
         case .swipe:       return .swipe
         case .backdrop:    return .backdrop
+        case .backButton:  return .backButton
         case .auto:        return .auto
         case .paused:      return .paused
         case .expired:     return .expired
