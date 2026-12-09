@@ -26,4 +26,12 @@ public struct EnvironmentConfig {
     /// PATCH target for ending a session. Append the `sessionId`:
     ///   sessionById + "<sessionId>"  →  …/v1/sessions/<id>
     public static let sessionById = serverBaseURL + "v1/sessions/"
+
+    // MARK: - IAM Event endpoints
+    // Append the messageId then the event type path:
+    //   iamMessageBase + "<messageId>/impression"
+    //   iamMessageBase + "<messageId>/click"
+    //   iamMessageBase + "<messageId>/page-view"
+    //   iamMessageBase + "<messageId>/dismiss"
+    public static let iamMessageBase = serverBaseURL + "v1/in-app-messages/"
 }

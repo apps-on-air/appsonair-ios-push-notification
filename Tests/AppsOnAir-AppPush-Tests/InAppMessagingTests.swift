@@ -689,3 +689,835 @@ final class InAppMessageLayoutTests: XCTestCase {
         XCTAssertEqual(InAppMessageLayout.html.rawValue,         "HTML")
     }
 }
+
+// MARK: - InAppEligibilityEvaluateTests
+// Tests for InAppEligibility.evaluate() — all 6 checks.
+
+final class InAppEligibilityEvaluateTests: XCTestCase {
+
+    private var eligibility: InAppEligibility!
+
+    override func setUp() {
+        super.setUp()
+        eligibility = InAppEligibility()
+        UserDefaults.standard.removeObject(forKey: InAppStorageKeys.displayCounts)
+        UserDefaults.standard.removeObject(forKey: InAppStorageKeys.lastShownAt)
+        UserDefaults.standard.removeObject(forKey: InAppStorageKeys.dismissedMessages)
+    }
+
+    // MARK: - Check 1: Status
+
+    func testStatusActive_passes() throws {
+        let msg = try makeMsg(status: "ACTIVE")
+        let result = eligibility.evaluate(messages: [msg], segments: [], config: makeEligConfig())
+        XCTAssertEqual(result.count, 1)
+    }
+
+    func testStatusScheduled_fails() throws {
+        let msg = try makeMsg(status: "SCHEDULED")
+        let result = eligibility.evaluate(messages: [msg], segments: [], config: makeEligConfig())
+        XCTAssertTrue(result.isEmpty)
+    }
+
+    func testStatusPaused_fails() throws {
+        let msg = try makeMsg(status: "PAUSED")
+        let result = eligibility.evaluate(messages: [msg], segments: [], config: makeEligConfig())
+        XCTAssertTrue(result.isEmpty)
+    }
+
+    // MARK: - Check 2: Schedule
+
+    func testScheduleStartAtFuture_fails() throws {
+        let msg = try makeMsg(startAt: "2099-01-01T00:00:00.000Z")
+        let result = eligibility.evaluate(messages: [msg], segments: [], config: makeEligConfig())
+        XCTAssertTrue(result.isEmpty)
+    }
+
+    func testScheduleStartAtPast_passes() throws {
+        let msg = try makeMsg(startAt: "2020-01-01T00:00:00.000Z")
+        let result = eligibility.evaluate(messages: [msg], segments: [], config: makeEligConfig())
+        XCTAssertEqual(result.count, 1)
+    }
+
+    func testScheduleEndAtPast_fails() throws {
+        let msg = try makeMsg(endAt: "2020-01-01T00:00:00.000Z")
+        let result = eligibility.evaluate(messages: [msg], segments: [], config: makeEligConfig())
+        XCTAssertTrue(result.isEmpty)
+    }
+
+    func testScheduleEndAtFuture_passes() throws {
+        let msg = try makeMsg(endAt: "2099-01-01T00:00:00.000Z")
+        let result = eligibility.evaluate(messages: [msg], segments: [], config: makeEligConfig())
+        XCTAssertEqual(result.count, 1)
+    }
+
+    func testScheduleStartPastEndFuture_passes() throws {
+        let msg = try makeMsg(startAt: "2020-01-01T00:00:00.000Z", endAt: "2099-01-01T00:00:00.000Z")
+        let result = eligibility.evaluate(messages: [msg], segments: [], config: makeEligConfig())
+        XCTAssertEqual(result.count, 1)
+    }
+
+    // MARK: - Check 3: Platform
+
+    func testPlatformEmpty_passes() throws {
+        let msg = try makeMsg(platforms: [])
+        let result = eligibility.evaluate(messages: [msg], segments: [], config: makeEligConfig())
+        XCTAssertEqual(result.count, 1)
+    }
+
+    func testPlatformIOS_passes() throws {
+        let msg = try makeMsg(platforms: ["IOS"])
+        let result = eligibility.evaluate(messages: [msg], segments: [], config: makeEligConfig())
+        XCTAssertEqual(result.count, 1)
+    }
+
+    func testPlatformAndroidOnly_fails() throws {
+        let msg = try makeMsg(platforms: ["ANDROID"])
+        let result = eligibility.evaluate(messages: [msg], segments: [], config: makeEligConfig())
+        XCTAssertTrue(result.isEmpty)
+    }
+
+    func testPlatformIOSAndAndroid_passes() throws {
+        let msg = try makeMsg(platforms: ["IOS", "ANDROID"])
+        let result = eligibility.evaluate(messages: [msg], segments: [], config: makeEligConfig())
+        XCTAssertEqual(result.count, 1)
+    }
+
+    // MARK: - Check 4: Bridge version
+
+    func testBridgeVersion1_passes() throws {
+        let msg = try makeMsg(minBridgeVersion: 1)
+        let result = eligibility.evaluate(messages: [msg], segments: [], config: makeEligConfig())
+        XCTAssertEqual(result.count, 1)
+    }
+
+    func testBridgeVersionTooHigh_fails() throws {
+        let msg = try makeMsg(minBridgeVersion: 999)
+        let result = eligibility.evaluate(messages: [msg], segments: [], config: makeEligConfig())
+        XCTAssertTrue(result.isEmpty)
+    }
+
+    func testNoBridgeVersionField_passes() throws {
+        let msg = try makeMsg()   // minBridgeVersion omitted → defaults to 1
+        let result = eligibility.evaluate(messages: [msg], segments: [], config: makeEligConfig())
+        XCTAssertEqual(result.count, 1)
+    }
+
+    // MARK: - Check 5: Audience
+
+    func testAudienceAll_passes() throws {
+        let msg = try makeMsg(audienceType: "ALL")
+        XCTAssertEqual(eligibility.evaluate(messages: [msg], segments: [], config: makeEligConfig()).count, 1)
+    }
+
+    func testAudienceTestDevices_notTestDevice_fails() throws {
+        let msg = try makeMsg(audienceType: "TEST_DEVICES")
+        XCTAssertTrue(eligibility.evaluate(messages: [msg], segments: [], config: makeEligConfig(isTestDevice: false)).isEmpty)
+    }
+
+    func testAudienceTestDevices_isTestDevice_passes() throws {
+        let msg = try makeMsg(audienceType: "TEST_DEVICES")
+        XCTAssertEqual(eligibility.evaluate(messages: [msg], segments: [], config: makeEligConfig(isTestDevice: true)).count, 1)
+    }
+
+    func testAudienceSpecificPeople_matching_passes() throws {
+        let msgId = "sp-\(UUID().uuidString)"
+        let msg = try makeMsg(id: msgId, audienceType: "SPECIFIC_PEOPLE")
+        let config = makeEligConfig(specificPeopleIds: [msgId])
+        XCTAssertEqual(eligibility.evaluate(messages: [msg], segments: [], config: config).count, 1)
+    }
+
+    func testAudienceSpecificPeople_notMatching_fails() throws {
+        let msg = try makeMsg(id: "sp-\(UUID().uuidString)", audienceType: "SPECIFIC_PEOPLE")
+        let config = makeEligConfig(specificPeopleIds: ["some-other-id"])
+        XCTAssertTrue(eligibility.evaluate(messages: [msg], segments: [], config: config).isEmpty)
+    }
+
+    func testAudienceSegment_matchingTag_passes() throws {
+        let segId = "seg-\(UUID().uuidString)"
+        let msg = try makeMsg(audienceType: "SEGMENT", segmentIds: [segId])
+        let seg = try makeSeg(id: segId, rulesJSON: #"[[{"attribute":"tag","key":"plan","operator":"EQUAL","value":"gold"}]]"#)
+        let config = makeEligConfig(tags: ["plan": "gold"])
+        XCTAssertEqual(eligibility.evaluate(messages: [msg], segments: [seg], config: config).count, 1)
+    }
+
+    func testAudienceSegment_nonMatchingTag_fails() throws {
+        let segId = "seg-\(UUID().uuidString)"
+        let msg = try makeMsg(audienceType: "SEGMENT", segmentIds: [segId])
+        let seg = try makeSeg(id: segId, rulesJSON: #"[[{"attribute":"tag","key":"plan","operator":"EQUAL","value":"gold"}]]"#)
+        let config = makeEligConfig(tags: ["plan": "silver"])
+        XCTAssertTrue(eligibility.evaluate(messages: [msg], segments: [seg], config: config).isEmpty)
+    }
+
+    func testAudienceSegment_excludedSegment_fails() throws {
+        let incId = "seg-inc-\(UUID().uuidString)"
+        let excId = "seg-exc-\(UUID().uuidString)"
+        let msg = try makeMsg(audienceType: "SEGMENT", segmentIds: [incId], excludedSegmentIds: [excId])
+        // Both segments match the config
+        let incSeg = try makeSeg(id: incId, rulesJSON: #"[[{"attribute":"platform","operator":"EQUAL","value":"IOS"}]]"#)
+        let excSeg = try makeSeg(id: excId, rulesJSON: #"[[{"attribute":"platform","operator":"EQUAL","value":"IOS"}]]"#)
+        XCTAssertTrue(eligibility.evaluate(messages: [msg], segments: [incSeg, excSeg], config: makeEligConfig()).isEmpty)
+    }
+
+    func testAudienceSegment_ORgroup_secondMatches_passes() throws {
+        let segId = "seg-\(UUID().uuidString)"
+        let msg = try makeMsg(audienceType: "SEGMENT", segmentIds: [segId])
+        // Two OR groups: first requires plan=gold (doesn't match), second requires platform=IOS (matches)
+        let rulesJSON = """
+        [
+            [{"attribute":"tag","key":"plan","operator":"EQUAL","value":"gold"}],
+            [{"attribute":"platform","operator":"EQUAL","value":"IOS"}]
+        ]
+        """
+        let seg = try makeSeg(id: segId, rulesJSON: rulesJSON)
+        // No "plan" tag → first group fails, but second group (platform=IOS) passes
+        XCTAssertEqual(eligibility.evaluate(messages: [msg], segments: [seg], config: makeEligConfig()).count, 1)
+    }
+
+    func testAudienceSegment_sessionCount_passes() throws {
+        let segId = "seg-\(UUID().uuidString)"
+        let msg = try makeMsg(audienceType: "SEGMENT", segmentIds: [segId])
+        let seg = try makeSeg(id: segId, rulesJSON: #"[[{"attribute":"session_count","operator":"GREATER_OR_EQUAL","value":5}]]"#)
+        XCTAssertEqual(eligibility.evaluate(messages: [msg], segments: [seg], config: makeEligConfig(sessionCount: 5)).count, 1)
+        XCTAssertTrue(eligibility.evaluate(messages: [msg], segments: [seg], config: makeEligConfig(sessionCount: 4)).isEmpty)
+    }
+
+    func testAudienceSegment_languageAttribute_passes() throws {
+        let segId = "seg-\(UUID().uuidString)"
+        let msg = try makeMsg(audienceType: "SEGMENT", segmentIds: [segId])
+        // platform = IOS always matches — using it as a stable attribute
+        let seg = try makeSeg(id: segId, rulesJSON: #"[[{"attribute":"platform","operator":"EQUAL","value":"IOS"}]]"#)
+        XCTAssertEqual(eligibility.evaluate(messages: [msg], segments: [seg], config: makeEligConfig()).count, 1)
+    }
+
+    func testAudienceSegment_operatorNotEqual_passes() throws {
+        let segId = "seg-\(UUID().uuidString)"
+        let msg = try makeMsg(audienceType: "SEGMENT", segmentIds: [segId])
+        let seg = try makeSeg(id: segId, rulesJSON: #"[[{"attribute":"tag","key":"plan","operator":"NOT_EQUAL","value":"trial"}]]"#)
+        // tag plan = gold ≠ trial → passes
+        XCTAssertEqual(eligibility.evaluate(messages: [msg], segments: [seg], config: makeEligConfig(tags: ["plan": "gold"])).count, 1)
+        // tag plan = trial → fails
+        XCTAssertTrue(eligibility.evaluate(messages: [msg], segments: [seg], config: makeEligConfig(tags: ["plan": "trial"])).isEmpty)
+    }
+
+    func testAudienceSegment_operatorExists_passes() throws {
+        let segId = "seg-\(UUID().uuidString)"
+        let msg = try makeMsg(audienceType: "SEGMENT", segmentIds: [segId])
+        let seg = try makeSeg(id: segId, rulesJSON: #"[[{"attribute":"tag","key":"vip","operator":"EXISTS"}]]"#)
+        XCTAssertEqual(eligibility.evaluate(messages: [msg], segments: [seg], config: makeEligConfig(tags: ["vip": "true"])).count, 1)
+        XCTAssertTrue(eligibility.evaluate(messages: [msg], segments: [seg], config: makeEligConfig(tags: [:])).isEmpty)
+    }
+
+    func testAudienceSegment_operatorNotExists_passes() throws {
+        let segId = "seg-\(UUID().uuidString)"
+        let msg = try makeMsg(audienceType: "SEGMENT", segmentIds: [segId])
+        let seg = try makeSeg(id: segId, rulesJSON: #"[[{"attribute":"tag","key":"vip","operator":"NOT_EXISTS"}]]"#)
+        XCTAssertEqual(eligibility.evaluate(messages: [msg], segments: [seg], config: makeEligConfig(tags: [:])).count, 1)
+        XCTAssertTrue(eligibility.evaluate(messages: [msg], segments: [seg], config: makeEligConfig(tags: ["vip": "true"])).isEmpty)
+    }
+
+    func testAudienceSegment_operatorIN_passes() throws {
+        let segId = "seg-\(UUID().uuidString)"
+        let msg = try makeMsg(audienceType: "SEGMENT", segmentIds: [segId])
+        let seg = try makeSeg(id: segId, rulesJSON: #"[[{"attribute":"tag","key":"tier","operator":"IN","value":["silver","gold"]}]]"#)
+        XCTAssertEqual(eligibility.evaluate(messages: [msg], segments: [seg], config: makeEligConfig(tags: ["tier": "gold"])).count, 1)
+        XCTAssertTrue(eligibility.evaluate(messages: [msg], segments: [seg], config: makeEligConfig(tags: ["tier": "trial"])).isEmpty)
+    }
+
+    // MARK: - Check 6: Redisplay
+
+    func testRedisplayNil_alwaysPasses() throws {
+        let msgId = "rd-nil-\(UUID().uuidString)"
+        let msg = try makeMsg(id: msgId)   // no redisplay field
+        eligibility.recordDisplay(messageId: msgId)
+        eligibility.recordDisplay(messageId: msgId)
+        XCTAssertEqual(eligibility.evaluate(messages: [msg], segments: [], config: makeEligConfig()).count, 1)
+    }
+
+    func testRedisplayOnce_neverShown_passes() throws {
+        let msgId = "rd-once-\(UUID().uuidString)"
+        let msg = try makeMsg(id: msgId, redisplay: #"{"mode":"ONCE"}"#)
+        XCTAssertEqual(eligibility.evaluate(messages: [msg], segments: [], config: makeEligConfig()).count, 1)
+    }
+
+    func testRedisplayOnce_alreadyShown_fails() throws {
+        let msgId = "rd-once-shown-\(UUID().uuidString)"
+        let msg = try makeMsg(id: msgId, redisplay: #"{"mode":"ONCE"}"#)
+        eligibility.recordDisplay(messageId: msgId)
+        XCTAssertTrue(eligibility.evaluate(messages: [msg], segments: [], config: makeEligConfig()).isEmpty)
+    }
+
+    func testRedisplayLimited_underLimit_passes() throws {
+        let msgId = "rd-ltd-\(UUID().uuidString)"
+        let msg = try makeMsg(id: msgId, redisplay: #"{"mode":"LIMITED","limit":3}"#)
+        eligibility.recordDisplay(messageId: msgId)   // count = 1 < 3
+        XCTAssertEqual(eligibility.evaluate(messages: [msg], segments: [], config: makeEligConfig()).count, 1)
+    }
+
+    func testRedisplayLimited_atLimit_fails() throws {
+        let msgId = "rd-ltd-full-\(UUID().uuidString)"
+        let msg = try makeMsg(id: msgId, redisplay: #"{"mode":"LIMITED","limit":2}"#)
+        eligibility.recordDisplay(messageId: msgId)
+        eligibility.recordDisplay(messageId: msgId)   // count = 2 >= 2
+        XCTAssertTrue(eligibility.evaluate(messages: [msg], segments: [], config: makeEligConfig()).isEmpty)
+    }
+
+    func testRedisplayLimited_withDelay_tooSoon_fails() throws {
+        let msgId = "rd-ltd-delay-\(UUID().uuidString)"
+        let msg = try makeMsg(id: msgId, redisplay: #"{"mode":"LIMITED","limit":5,"delay_seconds":3600}"#)
+        eligibility.recordDisplay(messageId: msgId)   // count=1 < 5 but delay not elapsed
+        XCTAssertTrue(eligibility.evaluate(messages: [msg], segments: [], config: makeEligConfig()).isEmpty)
+    }
+
+    func testRedisplayEveryTime_neverShown_passes() throws {
+        let msgId = "rd-et-\(UUID().uuidString)"
+        let msg = try makeMsg(id: msgId, redisplay: #"{"mode":"EVERY_TIME"}"#)
+        XCTAssertEqual(eligibility.evaluate(messages: [msg], segments: [], config: makeEligConfig()).count, 1)
+    }
+
+    func testRedisplayEveryTime_withDelay_tooSoon_fails() throws {
+        let msgId = "rd-et-delay-\(UUID().uuidString)"
+        let msg = try makeMsg(id: msgId, redisplay: #"{"mode":"EVERY_TIME","delay_seconds":3600}"#)
+        eligibility.recordDisplay(messageId: msgId)   // shown now; 3600s delay not elapsed
+        XCTAssertTrue(eligibility.evaluate(messages: [msg], segments: [], config: makeEligConfig()).isEmpty)
+    }
+
+    func testRedisplayEveryTime_zeroDelay_passes() throws {
+        let msgId = "rd-et-zero-\(UUID().uuidString)"
+        let msg = try makeMsg(id: msgId, redisplay: #"{"mode":"EVERY_TIME","delay_seconds":0}"#)
+        eligibility.recordDisplay(messageId: msgId)
+        XCTAssertEqual(eligibility.evaluate(messages: [msg], segments: [], config: makeEligConfig()).count, 1)
+    }
+
+    // MARK: - Combined: multiple messages, only eligible returned
+
+    func testMultipleMessages_onlyEligibleReturned() throws {
+        let activeId   = "multi-active-\(UUID().uuidString)"
+        let schedId    = "multi-sched-\(UUID().uuidString)"
+        let androidId  = "multi-android-\(UUID().uuidString)"
+        let active  = try makeMsg(id: activeId,  status: "ACTIVE")
+        let sched   = try makeMsg(id: schedId,   status: "SCHEDULED")
+        let android = try makeMsg(id: androidId, platforms: ["ANDROID"])
+
+        let result = eligibility.evaluate(messages: [active, sched, android], segments: [], config: makeEligConfig())
+        XCTAssertEqual(result.count, 1)
+        XCTAssertEqual(result[0].id, activeId)
+    }
+}
+
+// MARK: - InAppTriggerMatchTests
+// Tests for InAppTriggers.match() — all 4 trigger kinds and OR-of-AND logic.
+
+final class InAppTriggerMatchTests: XCTestCase {
+
+    private var triggers: InAppTriggers!
+
+    override func setUp() {
+        super.setUp()
+        triggers = InAppTriggers()
+    }
+
+    // MARK: - APP_OPEN trigger
+
+    func testAppOpen_notFired_fails() throws {
+        let msg = try makeMsg(triggersJSON: #"[[{"kind":"APP_OPEN"}]]"#)
+        // fireAppOpen() not called
+        XCTAssertTrue(triggers.match(messages: [msg], lastShownAt: { _ in nil }).isEmpty)
+    }
+
+    func testAppOpen_fired_passes() throws {
+        let msg = try makeMsg(triggersJSON: #"[[{"kind":"APP_OPEN"}]]"#)
+        triggers.fireAppOpen()
+        XCTAssertEqual(triggers.match(messages: [msg], lastShownAt: { _ in nil }).count, 1)
+    }
+
+    // MARK: - Empty triggers → treated as [[APP_OPEN]]
+
+    func testEmptyTriggers_notFired_fails() throws {
+        let msg = try makeMsg(triggersJSON: "[]")
+        XCTAssertTrue(triggers.match(messages: [msg], lastShownAt: { _ in nil }).isEmpty)
+    }
+
+    func testEmptyTriggers_fired_passes() throws {
+        let msg = try makeMsg(triggersJSON: "[]")
+        triggers.fireAppOpen()
+        XCTAssertEqual(triggers.match(messages: [msg], lastShownAt: { _ in nil }).count, 1)
+    }
+
+    // MARK: - CUSTOM trigger operators
+
+    func testCustom_equal_match_passes() throws {
+        let msg = try makeMsg(triggersJSON: #"[[{"kind":"CUSTOM","property":"screen","operator":"EQUAL","value":"checkout"}]]"#)
+        triggers.addTrigger(name: "screen", value: "checkout")
+        XCTAssertEqual(triggers.match(messages: [msg], lastShownAt: { _ in nil }).count, 1)
+    }
+
+    func testCustom_equal_mismatch_fails() throws {
+        let msg = try makeMsg(triggersJSON: #"[[{"kind":"CUSTOM","property":"screen","operator":"EQUAL","value":"checkout"}]]"#)
+        triggers.addTrigger(name: "screen", value: "home")
+        XCTAssertTrue(triggers.match(messages: [msg], lastShownAt: { _ in nil }).isEmpty)
+    }
+
+    func testCustom_notEqual_passes() throws {
+        let msg = try makeMsg(triggersJSON: #"[[{"kind":"CUSTOM","property":"screen","operator":"NOT_EQUAL","value":"home"}]]"#)
+        triggers.addTrigger(name: "screen", value: "checkout")
+        XCTAssertEqual(triggers.match(messages: [msg], lastShownAt: { _ in nil }).count, 1)
+    }
+
+    func testCustom_notEqual_fails_whenEqual() throws {
+        let msg = try makeMsg(triggersJSON: #"[[{"kind":"CUSTOM","property":"screen","operator":"NOT_EQUAL","value":"home"}]]"#)
+        triggers.addTrigger(name: "screen", value: "home")
+        XCTAssertTrue(triggers.match(messages: [msg], lastShownAt: { _ in nil }).isEmpty)
+    }
+
+    func testCustom_exists_triggerFired_passes() throws {
+        let msg = try makeMsg(triggersJSON: #"[[{"kind":"CUSTOM","property":"vip","operator":"EXISTS"}]]"#)
+        triggers.addTrigger(name: "vip", value: "true")
+        XCTAssertEqual(triggers.match(messages: [msg], lastShownAt: { _ in nil }).count, 1)
+    }
+
+    func testCustom_exists_triggerAbsent_fails() throws {
+        let msg = try makeMsg(triggersJSON: #"[[{"kind":"CUSTOM","property":"vip","operator":"EXISTS"}]]"#)
+        // "vip" trigger not fired
+        XCTAssertTrue(triggers.match(messages: [msg], lastShownAt: { _ in nil }).isEmpty)
+    }
+
+    func testCustom_notExists_triggerAbsent_passes() throws {
+        let msg = try makeMsg(triggersJSON: #"[[{"kind":"CUSTOM","property":"vip","operator":"NOT_EXISTS"}]]"#)
+        XCTAssertEqual(triggers.match(messages: [msg], lastShownAt: { _ in nil }).count, 1)
+    }
+
+    func testCustom_notExists_triggerFired_fails() throws {
+        let msg = try makeMsg(triggersJSON: #"[[{"kind":"CUSTOM","property":"vip","operator":"NOT_EXISTS"}]]"#)
+        triggers.addTrigger(name: "vip", value: "true")
+        XCTAssertTrue(triggers.match(messages: [msg], lastShownAt: { _ in nil }).isEmpty)
+    }
+
+    func testCustom_numericGreater_passes() throws {
+        let msg = try makeMsg(triggersJSON: #"[[{"kind":"CUSTOM","property":"price","operator":"GREATER","value":100}]]"#)
+        triggers.addTrigger(name: "price", value: "150")
+        XCTAssertEqual(triggers.match(messages: [msg], lastShownAt: { _ in nil }).count, 1)
+    }
+
+    func testCustom_numericGreater_fails() throws {
+        let msg = try makeMsg(triggersJSON: #"[[{"kind":"CUSTOM","property":"price","operator":"GREATER","value":100}]]"#)
+        triggers.addTrigger(name: "price", value: "50")
+        XCTAssertTrue(triggers.match(messages: [msg], lastShownAt: { _ in nil }).isEmpty)
+    }
+
+    func testCustom_numericLessOrEqual_passes() throws {
+        let msg = try makeMsg(triggersJSON: #"[[{"kind":"CUSTOM","property":"age","operator":"LESS_OR_EQUAL","value":30}]]"#)
+        triggers.addTrigger(name: "age", value: "25")
+        XCTAssertEqual(triggers.match(messages: [msg], lastShownAt: { _ in nil }).count, 1)
+    }
+
+    func testCustom_numericGreaterOrEqual_passes() throws {
+        let msg = try makeMsg(triggersJSON: #"[[{"kind":"CUSTOM","property":"score","operator":"GREATER_OR_EQUAL","value":100}]]"#)
+        triggers.addTrigger(name: "score", value: "100")  // exactly equal → passes
+        XCTAssertEqual(triggers.match(messages: [msg], lastShownAt: { _ in nil }).count, 1)
+    }
+
+    func testCustom_in_match_passes() throws {
+        let msg = try makeMsg(triggersJSON: #"[[{"kind":"CUSTOM","property":"lang","operator":"IN","value":["en","es"]}]]"#)
+        triggers.addTrigger(name: "lang", value: "es")
+        XCTAssertEqual(triggers.match(messages: [msg], lastShownAt: { _ in nil }).count, 1)
+    }
+
+    func testCustom_in_mismatch_fails() throws {
+        let msg = try makeMsg(triggersJSON: #"[[{"kind":"CUSTOM","property":"lang","operator":"IN","value":["en","es"]}]]"#)
+        triggers.addTrigger(name: "lang", value: "fr")
+        XCTAssertTrue(triggers.match(messages: [msg], lastShownAt: { _ in nil }).isEmpty)
+    }
+
+    // MARK: - SESSION_TIME trigger
+
+    func testSessionTime_zeroThreshold_passes() throws {
+        // threshold = 0 → sessionDuration >= 0 is always true after fireAppOpen
+        let msg = try makeMsg(triggersJSON: #"[[{"kind":"SESSION_TIME","value":0}]]"#)
+        triggers.fireAppOpen()
+        XCTAssertEqual(triggers.match(messages: [msg], lastShownAt: { _ in nil }).count, 1)
+    }
+
+    func testSessionTime_highThreshold_fails() throws {
+        // threshold = 9999 s → session just started, can't have elapsed that long
+        let msg = try makeMsg(triggersJSON: #"[[{"kind":"SESSION_TIME","value":9999}]]"#)
+        triggers.fireAppOpen()
+        XCTAssertTrue(triggers.match(messages: [msg], lastShownAt: { _ in nil }).isEmpty)
+    }
+
+    // MARK: - MIN_TIME_SINCE trigger
+
+    func testMinTimeSince_neverShown_passes() throws {
+        let msgId = "mts-new-\(UUID().uuidString)"
+        let msg = try makeMsg(id: msgId, triggersJSON: #"[[{"kind":"MIN_TIME_SINCE","value":3600}]]"#)
+        // lastShownAt returns nil → never shown → passes
+        XCTAssertEqual(triggers.match(messages: [msg], lastShownAt: { _ in nil }).count, 1)
+    }
+
+    func testMinTimeSince_tooRecent_fails() throws {
+        let msgId = "mts-recent-\(UUID().uuidString)"
+        let msg = try makeMsg(id: msgId, triggersJSON: #"[[{"kind":"MIN_TIME_SINCE","value":3600}]]"#)
+        // shown 10 seconds ago — well under the 3600s threshold
+        let recentDate = Date().addingTimeInterval(-10)
+        let result = triggers.match(messages: [msg], lastShownAt: { _ in recentDate })
+        XCTAssertTrue(result.isEmpty)
+    }
+
+    func testMinTimeSince_oldEnough_passes() throws {
+        let msgId = "mts-old-\(UUID().uuidString)"
+        let msg = try makeMsg(id: msgId, triggersJSON: #"[[{"kind":"MIN_TIME_SINCE","value":3600}]]"#)
+        // shown 2 hours ago — 7200s elapsed > 3600s threshold
+        let oldDate = Date().addingTimeInterval(-7200)
+        let result = triggers.match(messages: [msg], lastShownAt: { _ in oldDate })
+        XCTAssertEqual(result.count, 1)
+    }
+
+    // MARK: - OR-of-AND evaluation
+
+    func testORofAND_firstGroupMatches_passes() throws {
+        // Two groups; first passes (APP_OPEN fired), second would also pass
+        let msg = try makeMsg(triggersJSON: """
+            [
+                [{"kind":"APP_OPEN"}],
+                [{"kind":"CUSTOM","property":"x","operator":"EQUAL","value":"y"}]
+            ]
+            """)
+        triggers.fireAppOpen()
+        XCTAssertEqual(triggers.match(messages: [msg], lastShownAt: { _ in nil }).count, 1)
+    }
+
+    func testORofAND_secondGroupMatches_passes() throws {
+        // First group fails (APP_OPEN not fired), second group passes (CUSTOM matches)
+        let msg = try makeMsg(triggersJSON: """
+            [
+                [{"kind":"APP_OPEN"}],
+                [{"kind":"CUSTOM","property":"event","operator":"EQUAL","value":"purchase"}]
+            ]
+            """)
+        // No fireAppOpen; only add custom trigger
+        triggers.addTrigger(name: "event", value: "purchase")
+        XCTAssertEqual(triggers.match(messages: [msg], lastShownAt: { _ in nil }).count, 1)
+    }
+
+    func testORofAND_noGroupMatches_fails() throws {
+        let msg = try makeMsg(triggersJSON: """
+            [
+                [{"kind":"APP_OPEN"}],
+                [{"kind":"CUSTOM","property":"event","operator":"EQUAL","value":"purchase"}]
+            ]
+            """)
+        // Neither APP_OPEN fired nor custom trigger set
+        XCTAssertTrue(triggers.match(messages: [msg], lastShownAt: { _ in nil }).isEmpty)
+    }
+
+    func testAND_bothConditionsMustPass() throws {
+        // Single group with two conditions: APP_OPEN AND CUSTOM
+        let msg = try makeMsg(triggersJSON: """
+            [[
+                {"kind":"APP_OPEN"},
+                {"kind":"CUSTOM","property":"screen","operator":"EQUAL","value":"cart"}
+            ]]
+            """)
+        triggers.fireAppOpen()
+        // Only APP_OPEN fired — CUSTOM not fired → group fails
+        XCTAssertTrue(triggers.match(messages: [msg], lastShownAt: { _ in nil }).isEmpty)
+
+        // Now add the custom trigger → both conditions pass → group passes
+        triggers.addTrigger(name: "screen", value: "cart")
+        XCTAssertEqual(triggers.match(messages: [msg], lastShownAt: { _ in nil }).count, 1)
+    }
+
+    // MARK: - Priority sorting
+
+    func testPrioritySorting() throws {
+        let low  = try makeMsg(id: "prio-low-\(UUID().uuidString)",  triggersJSON: #"[[{"kind":"APP_OPEN"}]]"#, priority: 1)
+        let high = try makeMsg(id: "prio-high-\(UUID().uuidString)", triggersJSON: #"[[{"kind":"APP_OPEN"}]]"#, priority: 10)
+        let mid  = try makeMsg(id: "prio-mid-\(UUID().uuidString)",  triggersJSON: #"[[{"kind":"APP_OPEN"}]]"#, priority: 5)
+
+        triggers.fireAppOpen()
+        let result = triggers.match(messages: [low, high, mid], lastShownAt: { _ in nil })
+        XCTAssertEqual(result.count, 3)
+        XCTAssertEqual(result[0].id, high.id)   // priority 10 first
+        XCTAssertEqual(result[1].id, mid.id)    // priority 5 second
+        XCTAssertEqual(result[2].id, low.id)    // priority 1 last
+    }
+}
+
+// MARK: - InAppTriggerQueueTests
+// Tests for InAppTriggers.enqueue() display queue behavior.
+
+final class InAppTriggerQueueTests: XCTestCase {
+
+    private var triggers: InAppTriggers!
+
+    override func setUp() {
+        super.setUp()
+        triggers = InAppTriggers()
+    }
+
+    func testEnqueue_presentsFirstMessage() throws {
+        let msg   = try makeMsg(id: "q-first-\(UUID().uuidString)")
+        let msgId = msg.id
+        let box   = IdsBox()
+        let t     = triggers!   // capture instance directly; avoids capturing non-Sendable self
+
+        t.enqueue(messages: [msg]) { m in box.append(m.id) }
+
+        XCTAssertEqual(box.ids.count, 1)
+        XCTAssertEqual(box.ids[0], msgId)
+    }
+
+    func testEnqueue_deduplicatesById() throws {
+        let msg   = try makeMsg(id: "q-dup-\(UUID().uuidString)")
+        let count = CountBox()
+        let t     = triggers!
+
+        // Both entries have the same ID; dedup keeps only one in pending.
+        t.enqueue(messages: [msg, msg]) { _ in count.increment() }
+
+        XCTAssertEqual(count.value, 1)
+    }
+
+    func testEnqueue_whileShowing_queuesAndPresentsAfterDismiss() throws {
+        let msg1 = try makeMsg(id: "q-m1-\(UUID().uuidString)", triggersJSON: "[]", priority: 10)
+        let msg2 = try makeMsg(id: "q-m2-\(UUID().uuidString)", triggersJSON: "[]", priority: 5)
+        let m2id = msg2.id
+        let box  = IdsBox()
+        let t    = triggers!
+
+        // msg1 (higher priority) is presented immediately; msg2 stays in pending.
+        t.enqueue(messages: [msg1, msg2]) { _ in }
+
+        // Dismiss msg1 → isShowing = false, lastShownAt = now.
+        t.notifyDismissed()
+
+        // Re-enqueue: msg2 is still pending; will be presented after minGap (~0.5 s) on main queue.
+        t.enqueue(messages: [msg2]) { m in box.append(m.id) }
+
+        // Spin the main run loop to process the asyncAfter dispatch (minGap = 0.5 s, wait 1.5 s).
+        RunLoop.current.run(until: Date().addingTimeInterval(1.5))
+
+        XCTAssertEqual(box.ids.first, m2id)
+    }
+
+    func testEnqueue_highestPriorityPresentedFirst() throws {
+        let low   = try makeMsg(id: "q-prio-lo-\(UUID().uuidString)", priority: 1)
+        let high  = try makeMsg(id: "q-prio-hi-\(UUID().uuidString)", priority: 10)
+        let highId = high.id
+        let box   = IdsBox()
+        let t     = triggers!
+
+        t.enqueue(messages: [low, high]) { m in box.appendOnce(m.id) }
+
+        XCTAssertEqual(box.ids.first, highId)
+    }
+}
+
+// MARK: - InAppCDNMetaTests
+// Tests for InAppCDN cache loading (I3).
+
+final class InAppCDNMetaTests: XCTestCase {
+
+    private var cdn: InAppCDN!
+
+    override func setUp() {
+        super.setUp()
+        cdn = InAppCDN()
+        // Clear any residual CDN cache state from previous test runs.
+        UserDefaults.standard.removeObject(forKey: InAppStorageKeys.segmentsFileMeta)
+        UserDefaults.standard.removeObject(forKey: InAppStorageKeys.messagesFileMeta)
+        removeCacheFile("iam_segments.json")
+        removeCacheFile("iam_messages_en.json")
+    }
+
+    override func tearDown() {
+        super.tearDown()
+        UserDefaults.standard.removeObject(forKey: InAppStorageKeys.segmentsFileMeta)
+        UserDefaults.standard.removeObject(forKey: InAppStorageKeys.messagesFileMeta)
+        removeCacheFile("iam_segments.json")
+        removeCacheFile("iam_messages_en.json")
+    }
+
+    private func removeCacheFile(_ name: String) {
+        guard let url = FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask).first?
+                .appendingPathComponent(name) else { return }
+        try? FileManager.default.removeItem(at: url)
+    }
+
+    func testLoadSegments_noCache_returnsNil() {
+        // No UserDefaults metadata and no body file → nil
+        XCTAssertNil(cdn.loadSegments())
+    }
+
+    func testLoadMessages_noCache_returnsNil() {
+        XCTAssertNil(cdn.loadMessages())
+    }
+
+    func testCachedFileEncodeDecodeRoundTrip() throws {
+        let original = InAppCachedFile(
+            cdnDomain: "cdn.example.com",
+            etag: #""abc123""#,
+            lastModified: "Wed, 01 Jan 2026 00:00:00 GMT",
+            fetchedAt: 1735689600,
+            bodyVersion: 3
+        )
+        let data = try JSONEncoder().encode(original)
+        let decoded = try JSONDecoder().decode(InAppCachedFile.self, from: data)
+
+        XCTAssertEqual(decoded.cdnDomain,    original.cdnDomain)
+        XCTAssertEqual(decoded.etag,         original.etag)
+        XCTAssertEqual(decoded.lastModified, original.lastModified)
+        XCTAssertEqual(decoded.fetchedAt,    original.fetchedAt, accuracy: 0.001)
+        XCTAssertEqual(decoded.bodyVersion,  original.bodyVersion)
+    }
+
+    func testLoadSegments_staleCache_returnsNil() throws {
+        // Write a valid body file
+        let bodyJSON = #"{"v":1,"segments":[]}"#
+        let bodyURL = FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask)
+            .first!.appendingPathComponent("iam_segments.json")
+        try Data(bodyJSON.utf8).write(to: bodyURL, options: .atomic)
+
+        // Write stale metadata (73 hours ago)
+        let meta = InAppCachedFile(cdnDomain: "cdn.example.com", etag: nil,
+                                   lastModified: nil,
+                                   fetchedAt: Date().timeIntervalSince1970 - (73 * 3600),
+                                   bodyVersion: 1)
+        let metaData = try JSONEncoder().encode(meta)
+        UserDefaults.standard.set(metaData, forKey: InAppStorageKeys.segmentsFileMeta)
+
+        // Should return nil because cache is stale
+        XCTAssertNil(cdn.loadSegments())
+    }
+
+    func testLoadSegments_freshCache_returnsData() throws {
+        // Write a valid body file
+        let bodyJSON = #"{"v":1,"segments":[]}"#
+        let bodyURL = FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask)
+            .first!.appendingPathComponent("iam_segments.json")
+        try Data(bodyJSON.utf8).write(to: bodyURL, options: .atomic)
+
+        // Write fresh metadata
+        let meta = InAppCachedFile(cdnDomain: "cdn.example.com", etag: #""v1""#,
+                                   lastModified: nil,
+                                   fetchedAt: Date().timeIntervalSince1970,
+                                   bodyVersion: 1)
+        let metaData = try JSONEncoder().encode(meta)
+        UserDefaults.standard.set(metaData, forKey: InAppStorageKeys.segmentsFileMeta)
+
+        let result = cdn.loadSegments()
+        XCTAssertNotNil(result)
+        XCTAssertEqual(result?.version, 1)
+        XCTAssertTrue(result?.segments.isEmpty ?? false)
+    }
+
+    func testLoadMessages_freshCache_returnsData() throws {
+        // Write a valid body file for "en"
+        let bodyJSON = #"{"v":2,"language":"en","messages":[]}"#
+        let bodyURL = FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask)
+            .first!.appendingPathComponent("iam_messages_en.json")
+        try Data(bodyJSON.utf8).write(to: bodyURL, options: .atomic)
+
+        let meta = InAppCachedFile(cdnDomain: "cdn.example.com", etag: nil,
+                                   lastModified: nil,
+                                   fetchedAt: Date().timeIntervalSince1970,
+                                   bodyVersion: 2)
+        let metaData = try JSONEncoder().encode(meta)
+        UserDefaults.standard.set(metaData, forKey: InAppStorageKeys.messagesFileMeta)
+
+        let result = cdn.loadMessages()
+        XCTAssertNotNil(result)
+        XCTAssertEqual(result?.version, 2)
+        XCTAssertTrue(result?.messages.isEmpty ?? false)
+    }
+}
+
+// MARK: - Thread-safe boxes (needed for @Sendable closure captures in Swift 6)
+
+/// Collects String IDs from @Sendable closures without capturing mutable vars.
+private final class IdsBox: @unchecked Sendable {
+    private let lock = NSLock()
+    private(set) var ids: [String] = []
+    func append(_ id: String) { lock.withLock { ids.append(id) } }
+    /// Only records the first call; ignores subsequent calls.
+    func appendOnce(_ id: String) { lock.withLock { if ids.isEmpty { ids.append(id) } } }
+}
+
+/// Simple atomic counter for @Sendable closure captures.
+private final class CountBox: @unchecked Sendable {
+    private let lock = NSLock()
+    private(set) var value = 0
+    func increment() { lock.withLock { value += 1 } }
+}
+
+// MARK: - Shared test helpers (fileprivate within this file)
+
+/// Decode an InAppMessage from minimal JSON by wrapping it in an InAppMessagesFile.
+private func makeMsg(
+    id: String               = UUID().uuidString,
+    status: String           = "ACTIVE",
+    platforms: [String]      = [],
+    audienceType: String     = "ALL",
+    segmentIds: [String]     = [],
+    excludedSegmentIds: [String] = [],
+    triggersJSON: String     = "[]",
+    priority: Int            = 0,
+    redisplay: String?       = nil,
+    minBridgeVersion: Int?   = nil,
+    startAt: String?         = nil,
+    endAt: String?           = nil
+) throws -> InAppMessage {
+    let platformsJSON = platforms.isEmpty ? "[]"
+        : "[\(platforms.map { #""\#($0)""# }.joined(separator: ","))]"
+
+    var audienceJSON = #"{"type":"\#(audienceType)""#
+    if !segmentIds.isEmpty {
+        audienceJSON += #","segment_ids":[\#(segmentIds.map { #""\#($0)""# }.joined(separator: ","))]"#
+    }
+    if !excludedSegmentIds.isEmpty {
+        audienceJSON += #","excluded_segment_ids":[\#(excludedSegmentIds.map { #""\#($0)""# }.joined(separator: ","))]"#
+    }
+    audienceJSON += "}"
+
+    var extras = ""
+    if let r = redisplay        { extras += #","redisplay":\#(r)"# }
+    if let v = minBridgeVersion { extras += #","min_bridge_version":\#(v)"# }
+    if let s = startAt          { extras += #","start_at":"\#(s)""# }
+    if let e = endAt            { extras += #","end_at":"\#(e)""# }
+
+    let json = """
+    {"v":1,"language":"en","messages":[{
+        "id":"\(id)","status":"\(status)","layout":"MODAL",
+        "audience":\(audienceJSON),"platforms":\(platformsJSON),
+        "triggers":\(triggersJSON),"priority":\(priority),
+        "html":"<h1>Test</h1>"\(extras)
+    }]}
+    """
+    return try JSONDecoder().decode(InAppMessagesFile.self, from: Data(json.utf8)).messages[0]
+}
+
+/// Decode an InAppSegment from rules JSON.
+private func makeSeg(id: String, rulesJSON: String) throws -> InAppSegment {
+    let json = #"{"v":1,"segments":[{"id":"\#(id)","rules":\#(rulesJSON)}]}"#
+    return try JSONDecoder().decode(InAppSegmentsFile.self, from: Data(json.utf8)).segments[0]
+}
+
+/// Build an InAppSubscriptionConfig for eligibility tests.
+private func makeEligConfig(
+    isTestDevice: Bool              = false,
+    specificPeopleIds: [String]     = [],
+    tags: [String: String]          = [:],
+    sessionCount: Int               = 0,
+    sessionTotalTime: Int           = 0
+) -> InAppSubscriptionConfig {
+    InAppSubscriptionConfig(
+        isEnabled: true,
+        appId: "test-app",
+        cdnDomains: [],
+        subscriptionTags: tags,
+        sessionCount: sessionCount,
+        sessionTotalTime: sessionTotalTime,
+        isTestDevice: isTestDevice,
+        specificPeopleMessageIds: specificPeopleIds
+    )
+}

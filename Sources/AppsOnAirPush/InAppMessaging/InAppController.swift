@@ -64,12 +64,22 @@ final class InAppController: @unchecked Sendable {
         queue.async { [weak self] in
             guard let self else { return }
             self.config = config
+            // Propagate identifiers into event queue so it can stamp events correctly.
+            self.eventQueue?.appId = config.appId
             AppPushService.log(
                 "IAM config received. enabled=\(config.isEnabled) cdns=\(config.cdnDomains)",
                 level: .debug
             )
             guard config.isEnabled else { return }
             self.refreshCDN()
+        }
+    }
+
+    /// Call when subscriptionId or sessionId becomes available / changes.
+    func onIdentifiersUpdated(subscriptionId: String?, sessionId: String?) {
+        queue.async { [weak self] in
+            self?.eventQueue?.subscriptionId = subscriptionId
+            self?.eventQueue?.sessionId      = sessionId
         }
     }
 
@@ -121,6 +131,7 @@ final class InAppController: @unchecked Sendable {
             self.refreshCDN()
             self.triggers?.fireAppOpen()
             self.evaluateAndDisplay()
+            self.eventQueue?.flush()   // retry any queued analytics events
         }
     }
 
@@ -128,7 +139,7 @@ final class InAppController: @unchecked Sendable {
 
     private func refreshCDN() {
         guard let config, !config.cdnDomains.isEmpty else { return }
-        cdn?.refresh(cdnDomains: config.cdnDomains) { [weak self] changed in
+        cdn?.refresh(cdnDomains: config.cdnDomains, appId: config.appId) { [weak self] changed in
             if changed { self?.evaluateAndDisplay() }
         }
     }
@@ -159,17 +170,47 @@ final class InAppController: @unchecked Sendable {
     /// Called by InAppPresenter after a message becomes visible.
     func notifyDisplay(messageId: String) {
         queue.async { [weak self] in
-            self?.eligibility?.recordDisplay(messageId: messageId)
+            guard let self else { return }
+            self.eligibility?.recordDisplay(messageId: messageId)
+            // Fire IMPRESSION analytics event (BE spec S2).
+            self.eventQueue?.enqueue(type: .impression, messageId: messageId)
         }
     }
 
     /// Called by InAppPresenter after a message is dismissed.
-    /// Records dismissal, unblocks the display queue, and re-evaluates.
-    func notifyDismissed(messageId: String) {
+    /// Records dismissal, fires DISMISS event, unblocks the display queue, and re-evaluates.
+    func notifyDismissed(messageId: String, reason: InAppDismissReason = .closeButton) {
         queue.async { [weak self] in
-            self?.eligibility?.recordDismissal(messageId: messageId)
-            self?.triggers?.notifyDismissed()
-            self?.evaluateAndDisplay()
+            guard let self else { return }
+            self.eligibility?.recordDismissal(messageId: messageId)
+            // Fire DISMISS analytics event (BE spec S5).
+            self.eventQueue?.enqueue(type: .dismiss, messageId: messageId, dismissReason: reason)
+            self.triggers?.notifyDismissed()
+            self.evaluateAndDisplay()
+        }
+    }
+
+    /// Called by InAppPresenter when an action button is tapped.
+    /// Fires CLICK analytics event (BE spec S3).
+    func notifyClick(messageId: String, actionId: String, pageId: String? = nil) {
+        queue.async { [weak self] in
+            self?.eventQueue?.enqueue(type: .click, messageId: messageId,
+                                      actionId: actionId, pageId: pageId)
+        }
+    }
+
+    /// Called by InAppPresenter when a multi-page message navigates to a new page.
+    /// Fires PAGE_VIEW analytics event (BE spec S4).
+    func notifyPageView(messageId: String, pageId: String) {
+        queue.async { [weak self] in
+            self?.eventQueue?.enqueue(type: .pageView, messageId: messageId, pageId: pageId)
+        }
+    }
+
+    /// Flush pending events — called on app foreground.
+    func flushEvents() {
+        queue.async { [weak self] in
+            self?.eventQueue?.flush()
         }
     }
 
@@ -187,6 +228,7 @@ extension AppPushService {
     internal static func applyIAMSubscriptionConfig(from json: [String: Any]) {
         let config = InAppSubscriptionConfig(
             isEnabled: json["isInAppMessagingEnabled"] as? Bool ?? false,
+            appId: AppPushService.shared._appId,
             cdnDomains: json["cdnDomains"] as? [String] ?? [],
             subscriptionTags: json["tags"] as? [String: String] ?? [:],
             sessionCount: json["sessionCount"] as? Int ?? 0,
@@ -210,6 +252,7 @@ extension AppPushService {
 
         let config = InAppSubscriptionConfig(
             isEnabled: true,
+            appId: defaults.string(forKey: InAppStorageKeys.appId) ?? AppPushService.shared._appId,
             cdnDomains: cdnDomains,
             subscriptionTags: tags,
             sessionCount: defaults.integer(forKey: InAppStorageKeys.sessionCount),
@@ -224,6 +267,7 @@ extension AppPushService {
     private static func persistIAMConfig(_ config: InAppSubscriptionConfig) {
         let userDefaults = UserDefaults.standard
         userDefaults.set(config.isEnabled,        forKey: InAppStorageKeys.isIAMEnabled)
+        userDefaults.set(config.appId,            forKey: InAppStorageKeys.appId)
         userDefaults.set(config.sessionCount,     forKey: InAppStorageKeys.sessionCount)
         userDefaults.set(config.sessionTotalTime, forKey: InAppStorageKeys.sessionTotalTime)
         userDefaults.set(config.isTestDevice,     forKey: InAppStorageKeys.isTestDevice)

@@ -402,7 +402,7 @@ final class InAppPresenter {
         container.dismiss(animated: animated) { [weak self] in
             guard let self else { return }
             controller.listener?.iamDidDismiss(event: InAppDismissEvent(messageId: message.id, reason: reason))
-            controller.notifyDismissed(messageId: message.id)
+            controller.notifyDismissed(messageId: message.id, reason: reason)
             AppPushService.log("IAM presenter: dismissed message \(message.id) reason=\(reason)", level: .debug)
             self.cleanUp()
         }

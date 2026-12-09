@@ -4,6 +4,7 @@ import Foundation
 
 struct InAppSubscriptionConfig: Sendable {
     let isEnabled: Bool
+    let appId: String
     let cdnDomains: [String]
     let subscriptionTags: [String: String]
     let sessionCount: Int
@@ -419,6 +420,16 @@ public enum InAppEventType: String, Sendable {
     case click      = "CLICK"
     case dismiss    = "DISMISS"
     case pageView   = "PAGE_VIEW"
+
+    /// URL path segment used in BE endpoints (e.g. "impression", "click").
+    var endpointPath: String {
+        switch self {
+        case .impression: return "impression"
+        case .click:      return "click"
+        case .pageView:   return "page-view"
+        case .dismiss:    return "dismiss"
+        }
+    }
 }
 
 public enum InAppDismissReason: String, Sendable {
@@ -505,10 +516,30 @@ public struct InAppClickEvent: Sendable {
     public let customData: [String: InAppRuleValue]?
 }
 
+// MARK: - InAppPersistedEvent (I8: on-disk event waiting for delivery)
+
+struct InAppPersistedEvent: Codable, Sendable {
+    /// UUID assigned at creation; used for dedup on retry.
+    let id: String
+    /// The IAM message this event belongs to.
+    let messageId: String
+    /// Event type raw value ("IMPRESSION", "CLICK", …)
+    let type: String
+    /// Encoded event payload (snake_case JSON body).
+    let event: InAppEvent
+    /// Unix timestamp when first enqueued — events older than 7 days are dropped.
+    let enqueuedAt: TimeInterval
+    /// Number of delivery attempts made so far.
+    var attempts: Int
+    /// Unix timestamp after which the next retry is allowed (exponential back-off).
+    var retryAfter: TimeInterval
+}
+
 // MARK: - InAppStorageKeys
 
 enum InAppStorageKeys {
     static let isIAMEnabled             = "com.appsonair.iam.isEnabled"
+    static let appId                    = "com.appsonair.iam.appId"
     static let cdnDomains               = "com.appsonair.iam.cdnDomains"
     static let subscriptionTags         = "com.appsonair.iam.subscriptionTags"
     static let sessionCount             = "com.appsonair.iam.sessionCount"
@@ -520,4 +551,7 @@ enum InAppStorageKeys {
     static let displayCounts            = "com.appsonair.iam.displayCounts"
     static let lastShownAt              = "com.appsonair.iam.lastShownAt"
     static let dismissedMessages        = "com.appsonair.iam.dismissedMessages"
+    // I8: event queue
+    static let pendingEvents            = "com.appsonair.iam.pendingEvents"
+    static let activeDisplayIds         = "com.appsonair.iam.activeDisplayIds"
 }

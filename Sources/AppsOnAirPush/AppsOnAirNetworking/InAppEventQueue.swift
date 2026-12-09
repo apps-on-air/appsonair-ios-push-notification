@@ -1,14 +1,64 @@
 import Foundation
+#if SWIFT_PACKAGE
+import AppsOnAir_AppPush_Shared
+#endif
 
 // MARK: - InAppEventQueue
 //
 // Batches and delivers IAM analytics events to the backend.
-// Events are persisted to disk immediately on enqueue so they survive process kills.
+// Events are persisted to UserDefaults immediately on enqueue so they survive
+// process kills and are retried on subsequent app launches.
 //
-// Supported event types: IMPRESSION, CLICK, DISMISS, PAGE_VIEW.
-// Flush is triggered after each enqueue and on app foreground.
+// Delivery endpoints (BE spec §8.3):
+//   IMPRESSION → POST /v1/in-app-messages/:id/impression
+//   CLICK      → POST /v1/in-app-messages/:id/click
+//   PAGE_VIEW  → POST /v1/in-app-messages/:id/page-view
+//   DISMISS    → POST /v1/in-app-messages/:id/dismiss
+//
+// Retry strategy:
+//   • Exponential back-off: 30 s → 2 m → 8 m → 32 m → … capped at 24 h.
+//   • Events older than 7 days are silently dropped (BE window per spec §3.10).
+//   • Backend deduplicates by displayId + type (Redis SET NX), so retries are safe.
+//
+// displayId lifecycle:
+//   • Generated once at IMPRESSION time for a given message display.
+//   • Stored in-memory keyed by messageId so CLICK / PAGE_VIEW / DISMISS
+//     for the same display share the same displayId.
+//   • Cleared when DISMISS is enqueued for that messageId.
 
-final class InAppEventQueue {
+final class InAppEventQueue: @unchecked Sendable {
+
+    // MARK: - Constants
+
+    private let maxAge:    TimeInterval = 7  * 24 * 3600  // 7 days
+    private let maxDelay:  TimeInterval = 24 * 3600       // 24 h cap
+    private let baseDelay: TimeInterval = 30              // 30 s initial back-off
+
+    // MARK: - State
+
+    private let queue    = DispatchQueue(label: "com.appsonair.iam.eventQueue", qos: .utility)
+    private let session  = URLSession.shared
+    private let defaults = UserDefaults.standard
+
+    /// In-memory map: messageId → displayId (UUID for the current display of that message).
+    private var activeDisplayIds: [String: String] = [:]
+    private var isFlushing = false
+
+    // MARK: - Injected context (read once on main thread from InAppController, then used on queue)
+    // Stored as plain strings to avoid MainActor isolation issues on the serial queue.
+    var appId: String = ""
+    var subscriptionId: String? = nil
+    var sessionId: String? = nil
+
+    // MARK: - Init
+
+    init() {
+        if let saved = defaults.dictionary(forKey: InAppStorageKeys.activeDisplayIds) as? [String: String] {
+            activeDisplayIds = saved
+        }
+    }
+
+    // MARK: - Public API
 
     func enqueue(
         type: InAppEventType,
@@ -17,41 +67,191 @@ final class InAppEventQueue {
         dismissReason: InAppDismissReason? = nil,
         pageId: String? = nil
     ) {
-        // TODO: I8 — Build and persist InAppEvent, then flush:
-        //   1. Build InAppEvent:
-        //        subscriptionId  = stored subscription ID (UserDefaults)
-        //        sessionId       = current session ID from AppPushService
-        //        displayId       = per-impression UUID (generated at IMPRESSION time, reused for
-        //                          subsequent CLICK / PAGE_VIEW / DISMISS of the same display)
-        //        language        = Locale.current.languageCode ?? "en"
-        //        platform        = "ios"
-        //        occurredAt      = ISO 8601 UTC string (Date → ISO8601DateFormatter)
-        //        actionId        = passed-in actionId (CLICK only)
-        //        pageId          = passed-in pageId (CLICK + PAGE_VIEW)
-        //        dismissReason   = passed-in reason.rawValue (DISMISS only)
-        //   2. Persist event to disk immediately (append to JSON array) so it survives process kills.
-        //   3. Call flush() to attempt delivery.
-        //
-        //   BE spec refs: S2 impression, S3 click, S4 page-view, S5 dismiss (§8.3).
-        //   Snake_case body: subscription_id, session_id, display_id, occurred_at, action_id,
-        //                    page_id, reason. Auth: X-App-Id header.
+        queue.async { [weak self] in
+            self?.enqueueSync(type: type, messageId: messageId,
+                              actionId: actionId, dismissReason: dismissReason, pageId: pageId)
+        }
     }
 
     func flush() {
-        // TODO: I8 — Deliver persisted events to the backend:
-        //   1. Load all pending events from disk.
-        //   2. For each event POST to the matching endpoint:
-        //        IMPRESSION → POST /v1/in-app-messages/:id/impression
-        //        CLICK      → POST /v1/in-app-messages/:id/click
-        //        PAGE_VIEW  → POST /v1/in-app-messages/:id/page-view
-        //        DISMISS    → POST /v1/in-app-messages/:id/dismiss
-        //      Header: X-App-Id. Expect 202 { accepted: true }.
-        //   3. On success: remove event from disk.
-        //   4. On failure (non-2xx / network error): keep on disk; retry on next flush.
-        //      Use exponential back-off capped at 24 h. Accept up to 7-day-old events (BE accepts them).
-        //   5. Flush is triggered after each enqueue() and on UIApplication.didBecomeActiveNotification.
-        //   6. Optional later: batch multiple events into one request (B13).
-        //
-        //   BE spec refs: §3.10, S2–S5 (§8.3), Redis SET NX dedupe on backend (SDK just retries safely).
+        queue.async { [weak self] in self?.flushSync() }
+    }
+
+    // MARK: - Private: enqueue
+
+    private func enqueueSync(
+        type: InAppEventType,
+        messageId: String,
+        actionId: String?,
+        dismissReason: InAppDismissReason?,
+        pageId: String?
+    ) {
+        // Resolve displayId: generate at IMPRESSION; reuse for CLICK/PAGE_VIEW/DISMISS.
+        let displayId: String
+        if type == .impression {
+            let newId = UUID().uuidString
+            activeDisplayIds[messageId] = newId
+            persistDisplayIds()
+            displayId = newId
+        } else {
+            displayId = activeDisplayIds[messageId] ?? UUID().uuidString
+        }
+
+        // Build ISO 8601 UTC timestamp.
+        let formatter = ISO8601DateFormatter()
+        formatter.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
+        let occurredAt = formatter.string(from: Date())
+
+        let event = InAppEvent(
+            subscriptionId: subscriptionId,
+            sessionId: sessionId,
+            displayId: displayId,
+            language: Locale.current.languageCode ?? "en",
+            platform: "ios",
+            occurredAt: occurredAt,
+            actionId: actionId,
+            pageId: pageId,
+            dismissReason: dismissReason?.rawValue
+        )
+
+        let persisted = InAppPersistedEvent(
+            id: UUID().uuidString,
+            messageId: messageId,
+            type: type.rawValue,
+            event: event,
+            enqueuedAt: Date().timeIntervalSince1970,
+            attempts: 0,
+            retryAfter: 0
+        )
+
+        var pending = loadPending()
+        pending.append(persisted)
+        savePending(pending)
+
+        // Clear displayId after DISMISS — next display of this message gets a fresh UUID.
+        if type == .dismiss {
+            activeDisplayIds.removeValue(forKey: messageId)
+            persistDisplayIds()
+        }
+
+        AppPushService.log("IAM EventQueue: enqueued \(type.rawValue) for \(messageId)", level: .debug)
+        flushSync()
+    }
+
+    // MARK: - Private: flush
+
+    private func flushSync() {
+        guard !isFlushing else { return }
+        isFlushing = true
+
+        var pending = loadPending()
+        let now = Date().timeIntervalSince1970
+
+        // Drop events older than 7 days.
+        let fresh = pending.filter { now - $0.enqueuedAt < maxAge }
+        if fresh.count != pending.count {
+            AppPushService.log("IAM EventQueue: dropped \(pending.count - fresh.count) expired event(s)", level: .debug)
+        }
+        pending = fresh
+
+        guard !pending.isEmpty else {
+            savePending(pending)
+            isFlushing = false
+            return
+        }
+
+        let group = DispatchGroup()
+
+        for event in pending {
+            guard now >= event.retryAfter else { continue }
+
+            group.enter()
+            deliver(event) { [weak self] success in
+                guard let self else { group.leave(); return }
+                self.queue.async {
+                    if success {
+                        pending.removeAll { $0.id == event.id }
+                    } else {
+                        // Build updated entry using snapshot fields — no mutable capture needed.
+                        let nextAttempts = event.attempts + 1
+                        let delay = min(self.baseDelay * pow(4.0, Double(nextAttempts - 1)), self.maxDelay)
+                        let updated = InAppPersistedEvent(
+                            id: event.id,
+                            messageId: event.messageId,
+                            type: event.type,
+                            event: event.event,
+                            enqueuedAt: event.enqueuedAt,
+                            attempts: nextAttempts,
+                            retryAfter: Date().timeIntervalSince1970 + delay
+                        )
+                        if let idx = pending.firstIndex(where: { $0.id == event.id }) {
+                            pending[idx] = updated
+                        }
+                        AppPushService.log(
+                            "IAM EventQueue: failed \(event.type) (\(event.messageId)), retry in \(Int(delay))s",
+                            level: .debug
+                        )
+                    }
+                    group.leave()
+                }
+            }
+        }
+
+        group.notify(queue: queue) { [weak self] in
+            guard let self else { return }
+            self.savePending(pending)
+            self.isFlushing = false
+        }
+    }
+
+    // MARK: - Private: HTTP delivery
+    // Uses InAppEventType.endpointPath — no switch needed.
+
+    private func deliver(_ event: InAppPersistedEvent, completion: @escaping (Bool) -> Void) {
+        guard let type = InAppEventType(rawValue: event.type) else {
+            AppPushService.log("IAM EventQueue: unknown event type '\(event.type)'", level: .warn)
+            completion(true)   // drop unknown types silently
+            return
+        }
+
+        let urlString = EnvironmentConfig.iamMessageBase + event.messageId + "/" + type.endpointPath
+        guard let url = URL(string: urlString),
+              let body = try? JSONEncoder().encode(event.event) else {
+            completion(true)
+            return
+        }
+
+        var request = URLRequest(url: url, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 20)
+        request.httpMethod = "POST"
+        request.httpBody   = body
+        request.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        request.setValue(appId, forHTTPHeaderField: "X-App-Id")
+
+        session.dataTask(with: request) { _, response, error in
+            if let error {
+                AppPushService.log("IAM EventQueue: network error — \(error.localizedDescription)", level: .debug)
+                completion(false)
+                return
+            }
+            let status = (response as? HTTPURLResponse)?.statusCode ?? 0
+            completion((200...299).contains(status))
+        }.resume()
+    }
+
+    // MARK: - Persistence helpers
+
+    private func loadPending() -> [InAppPersistedEvent] {
+        guard let data = defaults.data(forKey: InAppStorageKeys.pendingEvents) else { return [] }
+        return (try? JSONDecoder().decode([InAppPersistedEvent].self, from: data)) ?? []
+    }
+
+    private func savePending(_ events: [InAppPersistedEvent]) {
+        if let data = try? JSONEncoder().encode(events) {
+            defaults.set(data, forKey: InAppStorageKeys.pendingEvents)
+        }
+    }
+
+    private func persistDisplayIds() {
+        defaults.set(activeDisplayIds, forKey: InAppStorageKeys.activeDisplayIds)
     }
 }
