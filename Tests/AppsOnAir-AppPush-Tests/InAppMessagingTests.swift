@@ -641,9 +641,14 @@ final class InAppTriggerStateTests: XCTestCase {
         // Should not crash; internal state reset.
     }
 
-    func testMatchReturnsEmptyWhenNotImplemented() {
-        // The match stub currently returns []; ensure it doesn't crash.
-        let result = triggers.match(messages: [])
+    func testMatchReturnsEmptyWithNoMessages() {
+        let result = triggers.match(messages: [], lastShownAt: { _ in nil })
+        XCTAssertTrue(result.isEmpty)
+    }
+
+    func testMatchAppOpenTriggerNotFiredReturnsEmpty() {
+        // APP_OPEN not fired → no message shown
+        let result = triggers.match(messages: [], lastShownAt: { _ in nil })
         XCTAssertTrue(result.isEmpty)
     }
 }

@@ -139,7 +139,7 @@ final class InAppController: @unchecked Sendable {
         guard let segments = cdn.loadSegments(), let messages = cdn.loadMessages() else { return }
 
         let eligible = eligibility.evaluate(messages: messages.messages, segments: segments.segments, config: config)
-        let matched  = triggers.match(messages: eligible)
+        let matched  = triggers.match(messages: eligible, lastShownAt: { eligibility.lastShownAt(for: $0) })
         guard !matched.isEmpty else { return }
 
         triggers.enqueue(messages: matched) { [weak self] message in
