@@ -26,13 +26,13 @@ public enum InAppRuleValue: Codable, Sendable {
     case stringArray([String])
 
     public init(from decoder: Decoder) throws {
-        let c = try decoder.singleValueContainer()
+        let singleValue = try decoder.singleValueContainer()
         // Attempt array before scalars so ["a","b"] is not decoded as String.
-        if let v = try? c.decode([String].self) { self = .stringArray(v); return }
-        if let v = try? c.decode(Bool.self)     { self = .bool(v);        return }
-        if let v = try? c.decode(Int.self)      { self = .int(v);         return }
-        if let v = try? c.decode(Double.self)   { self = .double(v);      return }
-        if let v = try? c.decode(String.self)   { self = .string(v);      return }
+        if let decoded = try? singleValue.decode([String].self) { self = .stringArray(decoded); return }
+        if let decoded = try? singleValue.decode(Bool.self)     { self = .bool(decoded);        return }
+        if let decoded = try? singleValue.decode(Int.self)      { self = .int(decoded);         return }
+        if let decoded = try? singleValue.decode(Double.self)   { self = .double(decoded);      return }
+        if let decoded = try? singleValue.decode(String.self)   { self = .string(decoded);      return }
         throw DecodingError.typeMismatch(
             Self.self,
             .init(codingPath: decoder.codingPath, debugDescription: "Unsupported rule value type")
@@ -40,29 +40,29 @@ public enum InAppRuleValue: Codable, Sendable {
     }
 
     public func encode(to encoder: Encoder) throws {
-        var c = encoder.singleValueContainer()
+        var singleValue = encoder.singleValueContainer()
         switch self {
-        case .string(let v):      try c.encode(v)
-        case .int(let v):         try c.encode(v)
-        case .double(let v):      try c.encode(v)
-        case .bool(let v):        try c.encode(v)
-        case .stringArray(let v): try c.encode(v)
+        case .string(let str):        try singleValue.encode(str)
+        case .int(let num):           try singleValue.encode(num)
+        case .double(let num):        try singleValue.encode(num)
+        case .bool(let flag):         try singleValue.encode(flag)
+        case .stringArray(let array): try singleValue.encode(array)
         }
     }
 
-    public var stringValue:  String?   { if case .string(let v)      = self { return v }; return nil }
-    public var intValue:     Int?      { if case .int(let v)         = self { return v }; return nil }
-    public var doubleValue:  Double?   { if case .double(let v)      = self { return v }; return nil }
-    public var boolValue:    Bool?     { if case .bool(let v)        = self { return v }; return nil }
-    public var arrayValue:   [String]? { if case .stringArray(let v) = self { return v }; return nil }
+    public var stringValue:  String?   { if case .string(let str)        = self { return str };   return nil }
+    public var intValue:     Int?      { if case .int(let num)           = self { return num };   return nil }
+    public var doubleValue:  Double?   { if case .double(let num)        = self { return num };   return nil }
+    public var boolValue:    Bool?     { if case .bool(let flag)         = self { return flag };  return nil }
+    public var arrayValue:   [String]? { if case .stringArray(let array) = self { return array }; return nil }
 
     /// Numeric representation — Int preferred, Double fallback, Bool → 0/1.
     public var numericValue: Double? {
         switch self {
-        case .int(let v):    return Double(v)
-        case .double(let v): return v
-        case .bool(let v):   return v ? 1 : 0
-        default:             return nil
+        case .int(let num):    return Double(num)
+        case .double(let num): return num
+        case .bool(let flag):  return flag ? 1 : 0
+        default:               return nil
         }
     }
 }
@@ -108,17 +108,17 @@ public struct InAppAudience: Codable, Sendable {
     }
 
     public init(from decoder: Decoder) throws {
-        let c = try decoder.container(keyedBy: CodingKeys.self)
-        type               = (try? c.decode(InAppAudienceType.self, forKey: .type)) ?? .all
-        segmentIds         = (try? c.decode([String].self, forKey: .segmentIds))         ?? []
-        excludedSegmentIds = (try? c.decode([String].self, forKey: .excludedSegmentIds)) ?? []
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        type               = try container.decode(InAppAudienceType.self, forKey: .type)
+        segmentIds         = (try? container.decode([String].self, forKey: .segmentIds))         ?? []
+        excludedSegmentIds = (try? container.decode([String].self, forKey: .excludedSegmentIds)) ?? []
     }
 
     public func encode(to encoder: Encoder) throws {
-        var c = encoder.container(keyedBy: CodingKeys.self)
-        try c.encode(type,               forKey: .type)
-        try c.encode(segmentIds,         forKey: .segmentIds)
-        try c.encode(excludedSegmentIds, forKey: .excludedSegmentIds)
+        var container = encoder.container(keyedBy: CodingKeys.self)
+        try container.encode(type,               forKey: .type)
+        try container.encode(segmentIds,         forKey: .segmentIds)
+        try container.encode(excludedSegmentIds, forKey: .excludedSegmentIds)
     }
 }
 
@@ -289,6 +289,14 @@ public struct InAppAction: Codable, Sendable {
 // Written by the backend, read by the SDK.
 // Top-level version field is "v" (Int) in both files.
 
+// MARK: - FailableDecodable
+// Wraps any Decodable, silently catching per-element errors.
+// Used to skip individual malformed array entries without discarding the whole array.
+private struct FailableDecodable<Base: Decodable>: Decodable {
+    let base: Base?
+    init(from decoder: Decoder) throws { base = try? Base(from: decoder) }
+}
+
 public struct InAppSegmentsFile: Codable, Sendable {
     public let version: Int
     public let segments: [InAppSegment]
@@ -299,9 +307,10 @@ public struct InAppSegmentsFile: Codable, Sendable {
     }
 
     public init(from decoder: Decoder) throws {
-        let c = try decoder.container(keyedBy: CodingKeys.self)
-        version  = (try? c.decode(Int.self,          forKey: .version))  ?? 1
-        segments = (try? c.decode([InAppSegment].self, forKey: .segments)) ?? []
+        let c        = try decoder.container(keyedBy: CodingKeys.self)
+        version      = (try? c.decode(Int.self, forKey: .version)) ?? 1
+        let wrapped  = (try? c.decode([FailableDecodable<InAppSegment>].self, forKey: .segments)) ?? []
+        segments     = wrapped.compactMap { $0.base }
     }
 }
 
@@ -343,45 +352,45 @@ public struct InAppMessage: Codable, Sendable {
     }
 
     public init(from decoder: Decoder) throws {
-        let c = try decoder.container(keyedBy: CodingKeys.self)
-        id               = try c.decode(String.self, forKey: .id)
-        status           = (try? c.decode(InAppMessageStatus.self,   forKey: .status))   ?? .active
-        audience         = (try? c.decode(InAppAudience.self,         forKey: .audience)) ?? InAppAudience(type: .all, segmentIds: [], excludedSegmentIds: [])
-        layout           = (try? c.decode(InAppMessageLayout.self,    forKey: .layout))   ?? .modal
-        triggers         = (try? c.decode([[InAppTrigger]].self,      forKey: .triggers)) ?? []
-        redisplay        = try? c.decode(InAppRedisplay.self,         forKey: .redisplay)
-        priority         = (try? c.decode(Int.self,                   forKey: .priority)) ?? 0
-        startAt          = try? c.decode(String.self,                 forKey: .startAt)
-        endAt            = try? c.decode(String.self,                 forKey: .endAt)
-        minBridgeVersion = try? c.decode(Int.self,                    forKey: .minBridgeVersion)
-        templateVersion  = try? c.decode(Int.self,                    forKey: .templateVersion)
-        style            = try? c.decode(InAppMessageStyle.self,      forKey: .style)
-        html             = try? c.decode(String.self,                 forKey: .html)
-        pages            = try? c.decode([InAppPage].self,            forKey: .pages)
-        actions          = try? c.decode([InAppAction].self,          forKey: .actions)
-        platforms        = (try? c.decode([String].self,              forKey: .platforms)) ?? []
-        language         = try? c.decode(String.self,                 forKey: .language)
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        id       = try container.decode(String.self,            forKey: .id)
+        status   = try container.decode(InAppMessageStatus.self, forKey: .status)
+        audience = try container.decode(InAppAudience.self,      forKey: .audience)
+        layout   = try container.decode(InAppMessageLayout.self, forKey: .layout)
+        triggers         = (try? container.decode([[InAppTrigger]].self,      forKey: .triggers)) ?? []
+        redisplay        = try? container.decode(InAppRedisplay.self,         forKey: .redisplay)
+        priority         = (try? container.decode(Int.self,                   forKey: .priority)) ?? 0
+        startAt          = try? container.decode(String.self,                 forKey: .startAt)
+        endAt            = try? container.decode(String.self,                 forKey: .endAt)
+        minBridgeVersion = try? container.decode(Int.self,                    forKey: .minBridgeVersion)
+        templateVersion  = try? container.decode(Int.self,                    forKey: .templateVersion)
+        style            = try? container.decode(InAppMessageStyle.self,      forKey: .style)
+        html             = try? container.decode(String.self,                 forKey: .html)
+        pages            = try? container.decode([InAppPage].self,            forKey: .pages)
+        actions          = try? container.decode([InAppAction].self,          forKey: .actions)
+        platforms        = (try? container.decode([String].self,              forKey: .platforms)) ?? []
+        language         = try? container.decode(String.self,                 forKey: .language)
     }
 
     public func encode(to encoder: Encoder) throws {
-        var c = encoder.container(keyedBy: CodingKeys.self)
-        try c.encode(id,       forKey: .id)
-        try c.encode(status,   forKey: .status)
-        try c.encode(audience, forKey: .audience)
-        try c.encode(layout,   forKey: .layout)
-        try c.encode(triggers, forKey: .triggers)
-        try c.encodeIfPresent(redisplay,        forKey: .redisplay)
-        try c.encode(priority,                  forKey: .priority)
-        try c.encodeIfPresent(startAt,          forKey: .startAt)
-        try c.encodeIfPresent(endAt,            forKey: .endAt)
-        try c.encodeIfPresent(minBridgeVersion, forKey: .minBridgeVersion)
-        try c.encodeIfPresent(templateVersion,  forKey: .templateVersion)
-        try c.encodeIfPresent(style,            forKey: .style)
-        try c.encodeIfPresent(html,             forKey: .html)
-        try c.encodeIfPresent(pages,            forKey: .pages)
-        try c.encodeIfPresent(actions,          forKey: .actions)
-        try c.encode(platforms,                 forKey: .platforms)
-        try c.encodeIfPresent(language,         forKey: .language)
+        var container = encoder.container(keyedBy: CodingKeys.self)
+        try container.encode(id,       forKey: .id)
+        try container.encode(status,   forKey: .status)
+        try container.encode(audience, forKey: .audience)
+        try container.encode(layout,   forKey: .layout)
+        try container.encode(triggers, forKey: .triggers)
+        try container.encodeIfPresent(redisplay,        forKey: .redisplay)
+        try container.encode(priority,                  forKey: .priority)
+        try container.encodeIfPresent(startAt,          forKey: .startAt)
+        try container.encodeIfPresent(endAt,            forKey: .endAt)
+        try container.encodeIfPresent(minBridgeVersion, forKey: .minBridgeVersion)
+        try container.encodeIfPresent(templateVersion,  forKey: .templateVersion)
+        try container.encodeIfPresent(style,            forKey: .style)
+        try container.encodeIfPresent(html,             forKey: .html)
+        try container.encodeIfPresent(pages,            forKey: .pages)
+        try container.encodeIfPresent(actions,          forKey: .actions)
+        try container.encode(platforms,                 forKey: .platforms)
+        try container.encodeIfPresent(language,         forKey: .language)
     }
 }
 
@@ -396,10 +405,11 @@ public struct InAppMessagesFile: Codable, Sendable {
     }
 
     public init(from decoder: Decoder) throws {
-        let c = try decoder.container(keyedBy: CodingKeys.self)
-        version  = (try? c.decode(Int.self,             forKey: .version))  ?? 1
-        language = (try? c.decode(String.self,          forKey: .language)) ?? "en"
-        messages = (try? c.decode([InAppMessage].self,  forKey: .messages)) ?? []
+        let c       = try decoder.container(keyedBy: CodingKeys.self)
+        version     = (try? c.decode(Int.self,    forKey: .version))  ?? 1
+        language    = (try? c.decode(String.self, forKey: .language)) ?? "en"
+        let wrapped = (try? c.decode([FailableDecodable<InAppMessage>].self, forKey: .messages)) ?? []
+        messages    = wrapped.compactMap { $0.base }
     }
 }
 

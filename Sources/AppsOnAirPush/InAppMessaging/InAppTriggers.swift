@@ -60,9 +60,21 @@ final class InAppTriggers {
         let now = Date()
         let sessionDuration = now.timeIntervalSince(sessionStartedAt)
 
-        return messages
+        let matched = messages
             .filter { matchesTriggers($0, sessionDuration: sessionDuration, lastShownAt: lastShownAt, now: now) }
             .sorted { $0.priority > $1.priority }
+
+        // APP_OPEN fires once per foreground; reset so subsequent evaluate calls
+        // (triggered by dismiss → re-evaluate) don't re-match the same messages.
+        if matched.contains(where: { usesAppOpenTrigger($0) }) {
+            appOpenFired = false
+        }
+        return matched
+    }
+
+    private func usesAppOpenTrigger(_ msg: InAppMessage) -> Bool {
+        if msg.triggers.isEmpty { return true }  // empty triggers == APP_OPEN
+        return msg.triggers.contains { group in group.contains { $0.kind == .appOpen } }
     }
 
     // MARK: - Trigger evaluation
@@ -199,6 +211,10 @@ final class InAppTriggers {
         guard !isShowing, let message = pending.first else { return }
         pending.removeFirst()
         isShowing = true
+
+        // Consume custom triggers so the same CUSTOM-triggered message cannot
+        // re-match without the host app calling addTrigger() again.
+        fired.removeAll()
 
         // Enforce 500 ms minimum gap between consecutive shows.
         let delay: TimeInterval

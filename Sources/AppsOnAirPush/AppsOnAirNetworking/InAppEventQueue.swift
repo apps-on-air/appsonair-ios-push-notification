@@ -160,6 +160,9 @@ final class InAppEventQueue: @unchecked Sendable {
             return
         }
 
+        // Capture the IDs we are attempting so we can merge results without
+        // overwriting events that are enqueued concurrently during the flush.
+        let startingIds = Set(pending.map { $0.id })
         let group = DispatchGroup()
 
         for event in pending {
@@ -199,7 +202,17 @@ final class InAppEventQueue: @unchecked Sendable {
 
         group.notify(queue: queue) { [weak self] in
             guard let self else { return }
-            self.savePending(pending)
+            // Reload fresh state — new events may have been enqueued during the flush.
+            // Merge: preserve new events, apply flush results to the events we attempted.
+            var current = self.loadPending()
+            let flushedMap = Dictionary(uniqueKeysWithValues: pending.map { ($0.id, $0) })
+            current = current.compactMap { event in
+                guard startingIds.contains(event.id) else {
+                    return event                   // added during flush — keep untouched
+                }
+                return flushedMap[event.id]        // nil = successfully delivered → remove
+            }
+            self.savePending(current)
             self.isFlushing = false
         }
     }

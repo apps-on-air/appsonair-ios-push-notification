@@ -103,13 +103,10 @@ final class InAppCDN {
         completion: @escaping (Bool) -> Void
     ) {
         let cached: InAppCachedFile? = loadMeta(key: kind.metaKey)
-
-        // Skip fetch entirely if cache is still within the 72-hour validity window.
-        if let c = cached, Date().timeIntervalSince1970 - c.fetchedAt < cacheValidity {
-            completion(false)
-            return
-        }
-
+        // Always check CDN for updates (on subscription response and foreground).
+        // ETag/HEAD prevents unnecessary body downloads for unchanged content.
+        // The 72-hour window is only used by load() to decide if cached data is
+        // too stale to show — it does NOT gate fetching.
         tryDomain(
             domains: cdnDomains,
             index: 0,
@@ -221,6 +218,30 @@ final class InAppCDN {
                   let http = response as? HTTPURLResponse,
                   (200...299).contains(http.statusCode),
                   let data else {
+                completion(false, false)
+                return
+            }
+
+            // Size limits: 512 KB for segments, 4 MB for messages.
+            let sizeLimit: Int
+            switch kind {
+            case .segments: sizeLimit = 512 * 1_024
+            case .messages: sizeLimit = 4 * 1_024 * 1_024
+            }
+            guard data.count <= sizeLimit else {
+                AppPushService.log("IAM CDN: \(kind.diskFilename) exceeds size limit (\(data.count) B)", level: .warn)
+                completion(false, false)
+                return
+            }
+
+            // Validate that the body is decodable before replacing the cached copy.
+            let isValid: Bool
+            switch kind {
+            case .segments: isValid = (try? JSONDecoder().decode(InAppSegmentsFile.self, from: data)) != nil
+            case .messages: isValid = (try? JSONDecoder().decode(InAppMessagesFile.self, from: data)) != nil
+            }
+            guard isValid else {
+                AppPushService.log("IAM CDN: \(kind.diskFilename) failed validation, keeping existing cache", level: .warn)
                 completion(false, false)
                 return
             }

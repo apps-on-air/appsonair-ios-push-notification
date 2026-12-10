@@ -30,6 +30,8 @@ protocol InAppWebViewRendererDelegate: AnyObject {
     func renderer(_ renderer: InAppWebViewRenderer, didNavigateTo url: String) -> Bool
     /// Render timeout or bridge error.
     func renderer(_ renderer: InAppWebViewRenderer, didFailWithError error: InAppError)
+    /// JS bridge sent a page_view event (multi-page message navigated to a new page).
+    func rendererDidGoToPage(_ renderer: InAppWebViewRenderer, pageId: String)
 }
 
 // MARK: - InAppWebViewRenderer
@@ -64,7 +66,7 @@ final class InAppWebViewRenderer: NSObject {
         configuration.mediaTypesRequiringUserActionForPlayback = .all
 
         let userContentController = WKUserContentController()
-        userContentController.add(WeakScriptHandler(target: self), name: "AppsOnAirIam")
+        userContentController.add(WeakScriptHandler(target: self), name: "aoaIam")
         userContentController.addUserScript(
             WKUserScript(
                 source: bridgeScript(),
@@ -98,7 +100,7 @@ final class InAppWebViewRenderer: NSObject {
         isDismissed = true
         webView?.stopLoading()
         webView?.configuration.userContentController.removeAllUserScripts()
-        webView?.configuration.userContentController.removeScriptMessageHandler(forName: "AppsOnAirIam")
+        webView?.configuration.userContentController.removeScriptMessageHandler(forName: "aoaIam")
         webView?.removeFromSuperview()
         webView  = nil
         message  = nil
@@ -163,7 +165,7 @@ final class InAppWebViewRenderer: NSObject {
         guard let data = try? JSONSerialization.data(withJSONObject: payload),
               let json = String(data: data, encoding: .utf8) else { return }
 
-        webView?.evaluateJavaScript("window.__aoaDispatch && window.__aoaDispatch(\(json))") { _, _ in }
+        webView?.evaluateJavaScript("window.__aoaReceive && window.__aoaReceive(\(json))") { _, _ in }
     }
 
     // MARK: - Bridge JS (injected at document-start)
@@ -176,11 +178,11 @@ final class InAppWebViewRenderer: NSObject {
         (function() {
             'use strict';
 
-            // Apply theme before page script runs (M16)
+            // Apply theme before page script runs.
             document.documentElement.setAttribute('data-aoa-theme', '\(theme)');
             document.documentElement.style.colorScheme = '\(theme)';
 
-            // Inject CSP meta tag if the template did not include one (§5.2)
+            // Inject CSP meta tag if the template did not include one (§5.2).
             if (!document.querySelector('meta[http-equiv="Content-Security-Policy"]')) {
                 var cspMeta = document.createElement('meta');
                 cspMeta.httpEquiv = 'Content-Security-Policy';
@@ -190,41 +192,53 @@ final class InAppWebViewRenderer: NSObject {
 
             var _listeners = {};
             var _dismissed = false;
+            var _msgSeq    = 0;
 
-            // Native → page dispatch (called by SDK via evaluateJavaScript)
-            window.__aoaDispatch = function(msg) {
+            // Native → page: SDK calls window.__aoaReceive(msg) to dispatch events.
+            function _receive(msg) {
                 if (!msg || typeof msg !== 'object') return;
                 var handlers = _listeners[msg.type] || [];
                 for (var i = 0; i < handlers.length; i++) {
-                    try { handlers[i](msg); } catch (e) {}
+                    try { handlers[i](msg.payload || msg); } catch (e) {}
                 }
-            };
+            }
+            window.__aoaReceive = _receive;
 
-            // Page → native
-            function _post(msg) {
-                try { window.webkit.messageHandlers.AppsOnAirIam.postMessage(msg); } catch (e) {}
+            // Page → native: post a structured {v, id, type, ts, payload} envelope.
+            function _post(type, payload) {
+                if (_dismissed && type !== 'close') return;
+                var msg = {
+                    v:       1,
+                    id:      String(++_msgSeq),
+                    type:    type,
+                    ts:      Date.now(),
+                    payload: payload || {}
+                };
+                try { window.webkit.messageHandlers.aoaIam.postMessage(msg); } catch (e) {}
             }
 
             var AppsOnAirIam = {
                 rendered: function(height) {
-                    if (_dismissed) return;
-                    _post({ v: 1, type: 'rendered', height: height || document.body.scrollHeight });
+                    _post('rendered', { height: height || document.body.scrollHeight });
                 },
-                click: function(actionId) {
-                    if (_dismissed) return;
-                    _post({ v: 1, type: 'click', action_id: String(actionId) });
+                // Primary action API (matches Android BridgeProtocol).
+                action: function(actionId) {
+                    _post('action', { action_id: String(actionId) });
                 },
-                close: function(reason) {
+                // Kept for backwards compatibility.
+                click: function(actionId) { AppsOnAirIam.action(actionId); },
+                close: function() {
                     if (_dismissed) return;
                     _dismissed = true;
-                    _post({ v: 1, type: 'close', reason: reason || 'closeButton' });
+                    _post('close', {});
                 },
-                goToPage: function(pageId) {
-                    if (_dismissed) return;
-                    _post({ v: 1, type: 'goToPage', page_id: String(pageId) });
+                pageView: function(pageId) {
+                    _post('page_view', { page_id: String(pageId) });
                 },
+                // Kept for backwards compatibility.
+                goToPage: function(pageId) { AppsOnAirIam.pageView(pageId); },
                 resize: function(height) {
-                    _post({ v: 1, type: 'resize', height: height });
+                    _post('resize', { height: height });
                 },
                 on: function(type, fn) {
                     if (!_listeners[type]) _listeners[type] = [];
@@ -232,15 +246,27 @@ final class InAppWebViewRenderer: NSObject {
                 }
             };
 
-            // OneSignal alias (M6) — maps legacy API to AppsOnAirIam
+            // Auto-wire data-aoa-action taps (spec §4.4).
+            document.addEventListener('DOMContentLoaded', function() {
+                document.addEventListener('click', function(e) {
+                    var el = e.target;
+                    while (el && el !== document.body) {
+                        var aid = el.getAttribute && el.getAttribute('data-aoa-action');
+                        if (aid) { e.preventDefault(); AppsOnAirIam.action(aid); return; }
+                        el = el.parentElement;
+                    }
+                }, true);
+            });
+
+            // OneSignal alias (M6) — maps legacy API.
             window.OneSignalIamApi = {
-                trackClick:            function(id) { AppsOnAirIam.click(id); },
+                trackClick:            function(id) { AppsOnAirIam.action(id); },
                 close:                 function()   { AppsOnAirIam.close(); },
                 openUrl:               function()   {},
-                triggerPushPrompt:     function()   { AppsOnAirIam.click('__push_prompt'); },
-                triggerLocationPrompt: function()   { AppsOnAirIam.click('__location_prompt'); },
+                triggerPushPrompt:     function()   { AppsOnAirIam.action('__push_prompt'); },
+                triggerLocationPrompt: function()   { AppsOnAirIam.action('__location_prompt'); },
                 tagUser:               function()   { console.warn('AOA IAM: tagUser is not supported'); },
-                addClickName:          function(id) { AppsOnAirIam.click(id); }
+                addClickName:          function(id) { AppsOnAirIam.action(id); }
             };
 
             window.AppsOnAirIam = AppsOnAirIam;
@@ -306,17 +332,20 @@ extension InAppWebViewRenderer: WKScriptMessageHandler {
         guard let body = scriptMessage.body as? [String: Any],
               let type = body["type"] as? String else { return }
 
-        // Reject unknown bridge versions
+        // Reject unknown bridge versions.
         if let version = body["v"] as? Int, version > 1 {
             AppPushService.log("IAM bridge: unsupported version \(version)", level: .warn)
             return
         }
 
-        // Reject oversized messages (16 KB limit per spec §5.3)
+        // Reject oversized messages (16 KB limit per spec §5.3).
         if let data = try? JSONSerialization.data(withJSONObject: body), data.count > 16_384 {
             AppPushService.log("IAM bridge: message too large (\(data.count) bytes)", level: .warn)
             return
         }
+
+        // New envelope: payload dict holds type-specific fields.
+        let payload = body["payload"] as? [String: Any] ?? [:]
 
         switch type {
         case "rendered":
@@ -324,27 +353,36 @@ extension InAppWebViewRenderer: WKScriptMessageHandler {
             cancelRenderTimeout()
             delegate?.rendererDidRender(self)
 
-        case "click":
-            let actionId = body["action_id"] as? String ?? ""
-            let url      = body["url"] as? String
-            delegate?.renderer(self, didClickAction: actionId, url: url)
+        case "action", "click":   // "click" kept for backwards compat with old templates
+            let actionId = payload["action_id"] as? String
+                        ?? body["action_id"]   as? String
+                        ?? ""
+            delegate?.renderer(self, didClickAction: actionId, url: nil)
+
+        case "page_view", "goToPage":
+            let pageId = payload["page_id"] as? String
+                      ?? body["page_id"]   as? String
+                      ?? ""
+            delegate?.rendererDidGoToPage(self, pageId: pageId)
 
         case "close":
             isDismissed = true
-            let reasonStr = body["reason"] as? String ?? "closeButton"
-            delegate?.renderer(self, didDismissWithReason: InAppDismissReason(bridgeReason: reasonStr))
+            // Spec §4.4: only CLOSE_BUTTON is accepted as a dismiss reason from the page.
+            delegate?.renderer(self, didDismissWithReason: .closeButton)
 
         case "error":
-            let errorMessage = body["message"] as? String ?? "Unknown bridge error"
-            let fatal        = body["fatal"] as? Bool ?? false
+            let errorMessage = payload["message"] as? String
+                            ?? body["message"]   as? String
+                            ?? "Unknown bridge error"
+            let fatal        = payload["fatal"] as? Bool ?? body["fatal"] as? Bool ?? false
             AppPushService.log("IAM bridge error: \(errorMessage) fatal=\(fatal)", level: .warn)
             if fatal {
                 cancelRenderTimeout()
                 delegate?.renderer(self, didFailWithError: InAppError(code: .renderTimeout, message: errorMessage))
             }
 
-        case "goToPage", "resize":
-            break // layout / paging handled by presenter
+        case "resize":
+            break // layout handled by container
 
         default:
             AppPushService.log("IAM bridge: unknown message type '\(type)'", level: .warn)

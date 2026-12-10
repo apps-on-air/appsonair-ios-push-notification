@@ -24,9 +24,9 @@ final class InAppEligibility {
 
     private func parseDate(_ string: String) -> Date? {
         // ISO8601DateFormatter is not Sendable; create per-call (cheap, Foundation-cached internally).
-        let f = ISO8601DateFormatter()
-        f.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
-        return f.date(from: string)
+        let dateFormatter = ISO8601DateFormatter()
+        dateFormatter.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
+        return dateFormatter.date(from: string)
     }
 
     // MARK: - Eligibility evaluation
@@ -232,28 +232,28 @@ final class InAppEligibility {
     // MARK: - Check 6: Redisplay / frequency cap
 
     private func passesRedisplay(_ msg: InAppMessage, now: Date) -> Bool {
-        guard let r = msg.redisplay else {
-            // No redisplay rule → show every time (spec: omitted means no cap).
-            return true
+        guard let redisplay = msg.redisplay else {
+            // No redisplay rule → spec default is ONCE (not unlimited).
+            return displayCount(for: msg.id) == 0
         }
 
-        switch r.mode {
+        switch redisplay.mode {
         case "ONCE":
             // Show at most once regardless of dismissal path.
             return displayCount(for: msg.id) == 0
 
         case "LIMITED":
-            guard let limit = r.limit else { return true }
+            guard let limit = redisplay.limit else { return true }
             guard displayCount(for: msg.id) < limit else { return false }
             // Also enforce inter-show delay if specified.
-            return passesDelay(r.delaySeconds, messageId: msg.id, now: now)
+            return passesDelay(redisplay.delaySeconds, messageId: msg.id, now: now)
 
         case "EVERY_TIME":
             // Unlimited shows, but honour delay between consecutive shows.
-            return passesDelay(r.delaySeconds, messageId: msg.id, now: now)
+            return passesDelay(redisplay.delaySeconds, messageId: msg.id, now: now)
 
         default:
-            AppPushService.log("IAM eligibility: unknown redisplay mode '\(r.mode)'", level: .warn)
+            AppPushService.log("IAM eligibility: unknown redisplay mode '\(redisplay.mode)'", level: .warn)
             return true
         }
     }

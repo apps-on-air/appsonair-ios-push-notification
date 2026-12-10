@@ -207,6 +207,16 @@ final class InAppController: @unchecked Sendable {
         }
     }
 
+    /// Called when a message was never shown (preventDefault or render failure).
+    /// Unblocks the display queue WITHOUT firing a DISMISS analytics event.
+    func notifySkipped(messageId: String) {
+        queue.async { [weak self] in
+            guard let self else { return }
+            self.triggers?.notifyDismissed()
+            self.evaluateAndDisplay()
+        }
+    }
+
     /// Flush pending events — called on app foreground.
     func flushEvents() {
         queue.async { [weak self] in

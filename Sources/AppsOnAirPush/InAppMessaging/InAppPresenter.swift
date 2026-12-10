@@ -331,6 +331,10 @@ final class InAppPresenter {
     // (renderer loading HTML, container not yet created) and the visible phase.
     private var isBusy = false
 
+    // Bug 2 fix: retry once on render failure; skip for the rest of the session after that.
+    private var renderRetryCount: [String: Int] = [:]
+    private var sessionSkippedIds: Set<String>  = []
+
     var isPresenting: Bool { isBusy }
 
     // MARK: - Present
@@ -341,12 +345,20 @@ final class InAppPresenter {
             return
         }
 
-        // Fire willDisplay — host app can call preventDefault() to suppress
+        // Skip messages that exhausted render retries this session.
+        if sessionSkippedIds.contains(message.id) {
+            AppPushService.log("IAM: session-skipped message \(message.id)", level: .debug)
+            controller.notifySkipped(messageId: message.id)
+            return
+        }
+
+        // Fire willDisplay — host app can call preventDefault() to suppress.
         let willEvent = InAppWillDisplayEvent(messageId: message.id)
         controller.listener?.iamWillDisplay(event: willEvent)
         guard !willEvent.isPreventDefault else {
             AppPushService.log("IAM: display prevented for message \(message.id)", level: .debug)
-            controller.notifyDismissed(messageId: message.id)
+            // Message was never shown — do NOT fire a DISMISS event.
+            controller.notifySkipped(messageId: message.id)
             return
         }
 
@@ -473,14 +485,38 @@ extension InAppPresenter: InAppWebViewRendererDelegate {
         return true
     }
 
+    func rendererDidGoToPage(_ renderer: InAppWebViewRenderer, pageId: String) {
+        guard let message = currentContainer?.message ?? pendingMessage else { return }
+        currentController?.notifyPageView(messageId: message.id, pageId: pageId)
+    }
+
     func renderer(_ renderer: InAppWebViewRenderer, didFailWithError error: InAppError) {
         AppPushService.log("IAM renderer error: \(error.message)", level: .warn)
         currentController?.listener?.iamDidError(error)
         if let container = currentContainer {
+            // Message was visible — normal dismiss path.
             container.triggerDismiss(reason: .system)
         } else {
-            // Failed before presentation — clean up without firing dismiss callbacks
-            currentController?.notifyDismissed(messageId: pendingMessage?.id ?? "")
+            // Failed before presentation — message was never shown; no DISMISS event.
+            let msgId = pendingMessage?.id ?? ""
+            let retries = renderRetryCount[msgId] ?? 0
+            if retries < 1, let msg = pendingMessage {
+                // Retry once.
+                renderRetryCount[msgId] = retries + 1
+                AppPushService.log("IAM: retrying render for \(msgId)", level: .debug)
+                currentRenderer?.destroy()
+                currentRenderer = nil
+                let newRenderer = InAppWebViewRenderer()
+                newRenderer.delegate = self
+                currentRenderer = newRenderer
+                newRenderer.load(message: msg)
+                return
+            }
+            // Exhausted retries — skip for this session.
+            sessionSkippedIds.insert(msgId)
+            renderRetryCount.removeValue(forKey: msgId)
+            AppPushService.log("IAM: render failed after retry, skipping \(msgId) for session", level: .warn)
+            currentController?.notifySkipped(messageId: msgId)
             cleanUp()
         }
     }
@@ -497,11 +533,21 @@ extension InAppPresenter: InAppContainerDelegate {
     func container(_ vc: InAppContainerViewController, didClickAction actionId: String, url: String?) {
         guard let message = vc.message else { return }
 
-        // Look up the action definition so we can resolve type, URL and custom data.
-        let action       = message.actions?.first(where: { $0.id == actionId })
-        let actionType   = action?.type ?? .close
-        let resolvedURL  = url ?? action?.url   // bridge-provided URL takes precedence
-        let customData   = action?.data
+        // Reject unknown action IDs — only pre-defined actions are allowed (spec §4.4).
+        guard let action = message.actions?.first(where: { $0.id == actionId }) else {
+            AppPushService.log("IAM: rejected unknown action id '\(actionId)' for message \(message.id)", level: .warn)
+            return
+        }
+
+        let actionType  = action.type
+        // Use only the action's pre-defined URL; ignore any URL sent by the page (spec §4.4).
+        let resolvedURL = action.url
+        let customData  = action.data
+
+        // Send CLICK analytics event (bug 9 fix).
+        currentController?.notifyClick(messageId: message.id,
+                                       actionId:  actionId,
+                                       pageId:    action.pageId)
 
         currentController?.listener?.iamDidClick(event: InAppClickEvent(
             messageId:  message.id,
@@ -513,6 +559,11 @@ extension InAppPresenter: InAppContainerDelegate {
 
         if let urlString = resolvedURL, !urlString.isEmpty {
             handleURL(urlString)
+        }
+
+        // Honor the action's close flag (spec §4.4).
+        if action.close ?? (actionType == .close) {
+            vc.triggerDismiss(reason: .closeButton)
         }
     }
 }
