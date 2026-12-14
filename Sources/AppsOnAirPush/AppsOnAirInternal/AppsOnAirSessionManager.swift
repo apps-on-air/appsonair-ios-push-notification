@@ -47,6 +47,9 @@ final class AppsOnAirSessionManager {
     /// suspends the process.
     private var backgroundTask: UIBackgroundTaskIdentifier = .invalid
 
+    /// This launch's first session was reported to in-app messaging.
+    var launchSessionStarted = false
+
     private init() {}
 
     // MARK: - Eye-catching milestone log
@@ -141,6 +144,7 @@ final class AppsOnAirSessionManager {
     /// App entered background — stamp the moment and close the open session, if any.
     private func handleDidEnterBackground() {
         backgroundedAt = Date()
+        IamRuntime.shared.onBackground()
 
         guard let sessionId = AppPushService.shared.storage.sessionId else {
             AppPushService.log("SessionManager: no active session to end on background.", level: .debug)
@@ -178,15 +182,25 @@ final class AppsOnAirSessionManager {
         // backgrounded (or before this launch's first activation) — see
         // AppsOnAirEventQueue's "flush on session start / app foreground" contract.
         AppsOnAirEventQueue.shared.flush()
+        // A window can host an in-app message again.
+        IamRuntime.shared.onSceneActivated()
 
         guard let backgroundedAt else {
             // Cold launch: the register (or a queued start-session) call already
-            // opened this launch's session — nothing to reconcile here.
+            // opened this launch's session — nothing to reconcile here. In-app messages
+            // count it as the session start (app-open messages, item 34) exactly once; later
+            // activations without a background (alerts, Control Center) are not sessions.
+            if !launchSessionStarted {
+                launchSessionStarted = true
+                IamRuntime.shared.onSessionStarted()
+            }
             return
         }
+        launchSessionStarted = true
 
         let elapsed = Date().timeIntervalSince(backgroundedAt)
         guard elapsed > foregroundThreshold else {
+            IamRuntime.shared.onForeground()
             AppPushService.log(
                 "SessionManager: foregrounded after \(Int(elapsed))s — reusing existing session.",
                 level: .debug
@@ -198,8 +212,12 @@ final class AppsOnAirSessionManager {
             "SessionManager: foregrounded after \(Int(elapsed))s — starting a new session.",
             level: .debug
         )
+        // The new session starts now, not when the server answers (item 34).
+        IamRuntime.shared.onForeground()
+        IamRuntime.shared.onSessionStarted()
 
         AppsOnAirNetworkMonitor.runWhenConnected {
+            let tagEditsAtStart = AppPushService.shared.tagEdits
             AppsOnAirSessionAPI.startSession { data, response, error in
                 let status = (response as? HTTPURLResponse)?.statusCode ?? -1
                 if let error {
@@ -222,6 +240,8 @@ final class AppsOnAirSessionManager {
 
                 AppPushService.shared.storage.clearSession()
                 AppsOnAirSessionManager.shared.adopt(sessionId: sessionId)
+                // The session start response carries the IAM config and tags too (items 12, 13).
+                AppPushService.applyIamResponse(json, source: "session start response", tagEditsAtStart: tagEditsAtStart)
             }
         }
     }

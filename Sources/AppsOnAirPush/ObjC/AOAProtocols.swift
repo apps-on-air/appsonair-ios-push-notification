@@ -62,22 +62,22 @@ public protocol AOAUserStateObserver: AnyObject {
     @objc func onUserStateDidChange(state: AOAUserChangedState)
 }
 
-// MARK: - AOAIamListener
+// MARK: - AOAInAppLifecycleListener
 
-/// ObjC-compatible In-App Messaging lifecycle listener.
-/// All methods are optional — implement only what you need.
-@objc(AOAIamListener)
-public protocol AOAIamListener: AnyObject {
-    /// Called before an in-app message is displayed. Call `event.preventDefault()` to suppress it.
+/// ObjC-compatible in-app message lifecycle listener. All methods are optional.
+@objc(AOAInAppLifecycleListener)
+public protocol AOAInAppLifecycleListener: AnyObject {
+    /// Call `event.preventDefault()` to keep the message from showing.
     @objc optional func iamWillDisplay(event: AOAInAppWillDisplayEvent)
-    /// Called after an in-app message is displayed.
     @objc optional func iamDidDisplay(event: AOAInAppDisplayEvent)
-    /// Called before an in-app message is dismissed.
     @objc optional func iamWillDismiss(event: AOAInAppDismissEvent)
-    /// Called after an in-app message is dismissed.
     @objc optional func iamDidDismiss(event: AOAInAppDismissEvent)
-    /// Called when the user taps an action inside the message.
-    @objc optional func iamDidClick(event: AOAInAppClickEvent)
-    /// Called when an IAM error occurs.
-    @objc optional func iamDidError(_ error: NSError)
+}
+
+// MARK: - AOAInAppClickListener
+
+/// ObjC-compatible in-app message click listener. Errors go to the push listener's onError.
+@objc(AOAInAppClickListener)
+public protocol AOAInAppClickListener: AnyObject {
+    @objc func iamDidClick(event: AOAInAppClickEvent)
 }

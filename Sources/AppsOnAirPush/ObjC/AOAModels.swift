@@ -224,22 +224,56 @@ public final class AOAInAppDismissEvent: NSObject {
     }
 }
 
+// MARK: - AOAInAppClickResult
+
+/// ObjC-compatible wrapper for InAppClickResult.
+@objc(AOAInAppClickResult)
+public final class AOAInAppClickResult: NSObject {
+    @objc public let actionId: String
+    /// "CLOSE" | "OPEN_URL" | "DEEP_LINK" | "PUSH_PROMPT" | "LOCATION_PROMPT" | "NEXT_PAGE" | "GO_TO_PAGE" | "CUSTOM".
+    @objc public let actionType: String
+    @objc public let url: String?
+    /// "BROWSER" | "IN_APP" for OPEN_URL, else nil.
+    @objc public let urlTarget: String?
+    @objc public let pageId: String?
+    @objc public let customName: String?
+    /// Values are NSString, NSNumber (integers, doubles and booleans).
+    @objc public let customData: [String: Any]
+    @objc public let closingMessage: Bool
+
+    internal init(_ swift: InAppClickResult) {
+        actionId = swift.actionId
+        actionType = swift.actionType.rawValue
+        url = swift.url
+        urlTarget = swift.urlTarget?.rawValue
+        pageId = swift.pageId
+        customName = swift.customName
+        customData = swift.customData.mapValues { v -> Any in
+            switch v {
+            case .string(let s): return s
+            case .int(let i): return NSNumber(value: i)
+            case .double(let d): return NSNumber(value: d)
+            case .bool(let b): return NSNumber(value: b)
+            }
+        }
+        closingMessage = swift.closingMessage
+    }
+}
+
 // MARK: - AOAInAppClickEvent
 
 /// ObjC-compatible wrapper for InAppClickEvent.
 @objc(AOAInAppClickEvent)
 public final class AOAInAppClickEvent: NSObject {
     @objc public let messageId: String
-    @objc public let actionId: String
-    /// Raw action type string: "CLOSE" | "NEXT_PAGE" | "DEEP_LINK" | "OPEN_URL" | "CUSTOM".
-    @objc public let actionType: String
-    /// URL associated with the action, or nil if none.
-    @objc public let url: String?
+    @objc public let result: AOAInAppClickResult
+    @objc public var actionId: String { result.actionId }
+    @objc public var actionType: String { result.actionType }
+    @objc public var url: String? { result.url }
 
     internal init(_ swift: InAppClickEvent) {
-        self.messageId  = swift.messageId
-        self.actionId   = swift.actionId
-        self.actionType = swift.actionType.rawValue
-        self.url        = swift.url
+        messageId = swift.messageId
+        result = AOAInAppClickResult(swift.result)
     }
 }
+

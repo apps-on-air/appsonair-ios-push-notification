@@ -2,85 +2,100 @@ import Foundation
 
 // MARK: - AOAInAppMessages
 //
-// Objective-C wrapper for AppPushService.InAppMessages.
-// Mirrors the AOAPushUser / AOAPushNotifications ObjC bridging pattern.
+// Objective-C wrapper for AppPushService.InAppMessages. Listeners are held strongly until
+// removed, as on the Swift side.
 
 @objc(AOAInAppMessages)
+@MainActor
 public final class AOAInAppMessages: NSObject {
 
-    // Strongly retains the adapter so it is not deallocated while the listener is set.
-    // InAppController.listener is weak, so without this the adapter would be released immediately.
-    nonisolated(unsafe) private static var listenerAdapter: AOAIamListenerAdapter?
+    private static var lifecycleAdapters: [AOAInAppLifecycleAdapter] = []
+    private static var clickAdapters: [AOAInAppClickAdapter] = []
 
-    // MARK: - Pause / Resume
+    // MARK: Pause
 
     @objc public static var paused: Bool {
         get { AppPushService.InAppMessages.paused }
         set { AppPushService.InAppMessages.paused = newValue }
     }
 
-    // MARK: - Custom Triggers
+    // MARK: Triggers
 
-    @objc public static func addTrigger(_ name: String, value: String) {
-        AppPushService.InAppMessages.addTrigger(name: name, value: value)
+    /// `value`: NSString (at most 512 characters) or NSNumber (numbers and booleans).
+    @objc public static func addTrigger(_ key: String, value: Any) {
+        AppPushService.InAppMessages.addTrigger(key, value: value)
     }
 
-    @objc public static func removeTrigger(_ name: String) {
-        AppPushService.InAppMessages.removeTrigger(name: name)
+    @objc public static func addTriggers(_ triggers: [String: Any]) {
+        AppPushService.InAppMessages.addTriggers(triggers)
+    }
+
+    @objc public static func removeTrigger(_ key: String) {
+        AppPushService.InAppMessages.removeTrigger(key)
+    }
+
+    @objc public static func removeTriggers(_ keys: [String]) {
+        AppPushService.InAppMessages.removeTriggers(keys)
     }
 
     @objc public static func clearTriggers() {
         AppPushService.InAppMessages.clearTriggers()
     }
 
-    // MARK: - Listener
+    // MARK: Listeners
 
-    /// Set an ObjC-compatible listener to receive IAM lifecycle events.
-    @objc public static func setListener(_ listener: AOAIamListener?) {
-        guard let listener else {
-            listenerAdapter = nil
-            AppPushService.InAppMessages.setListener(nil)
-            return
-        }
-        let adapter = AOAIamListenerAdapter(listener)
-        listenerAdapter = adapter
-        AppPushService.InAppMessages.setListener(adapter)
+    @objc public static func addLifecycleListener(_ listener: AOAInAppLifecycleListener) {
+        guard !lifecycleAdapters.contains(where: { $0.target === listener }) else { return }
+        let adapter = AOAInAppLifecycleAdapter(listener)
+        lifecycleAdapters.append(adapter)
+        AppPushService.InAppMessages.addLifecycleListener(adapter)
+    }
+
+    @objc public static func removeLifecycleListener(_ listener: AOAInAppLifecycleListener) {
+        guard let i = lifecycleAdapters.firstIndex(where: { $0.target === listener }) else { return }
+        AppPushService.InAppMessages.removeLifecycleListener(lifecycleAdapters.remove(at: i))
+    }
+
+    @objc public static func addClickListener(_ listener: AOAInAppClickListener) {
+        guard !clickAdapters.contains(where: { $0.target === listener }) else { return }
+        let adapter = AOAInAppClickAdapter(listener)
+        clickAdapters.append(adapter)
+        AppPushService.InAppMessages.addClickListener(adapter)
+    }
+
+    @objc public static func removeClickListener(_ listener: AOAInAppClickListener) {
+        guard let i = clickAdapters.firstIndex(where: { $0.target === listener }) else { return }
+        AppPushService.InAppMessages.removeClickListener(clickAdapters.remove(at: i))
+    }
+
+    /// Return YES when the app opened the URL itself.
+    @objc public static func setUrlHandler(_ handler: ((AOAInAppClickResult) -> Bool)?) {
+        guard let handler else { return AppPushService.InAppMessages.setUrlHandler(nil) }
+        AppPushService.InAppMessages.setUrlHandler { handler(AOAInAppClickResult($0)) }
+    }
+
+    @objc public static func setLocationPermissionHandler(_ handler: ((Bool) -> Void)?) {
+        AppPushService.InAppMessages.setLocationPermissionHandler(handler)
     }
 }
 
-// MARK: - AOAIamListenerAdapter
-//
-// Internal bridge: wraps an AOAIamListener (ObjC) and conforms to InAppListener (Swift).
+// MARK: - Adapters
 
-private final class AOAIamListenerAdapter: InAppListener {
+@MainActor
+private final class AOAInAppLifecycleAdapter: InAppLifecycleListener {
+    let target: AOAInAppLifecycleListener
+    init(_ target: AOAInAppLifecycleListener) { self.target = target }
 
-    private weak var objcListener: AOAIamListener?
+    func iamWillDisplay(event: InAppWillDisplayEvent) { target.iamWillDisplay?(event: AOAInAppWillDisplayEvent(event)) }
+    func iamDidDisplay(event: InAppDisplayEvent) { target.iamDidDisplay?(event: AOAInAppDisplayEvent(event)) }
+    func iamWillDismiss(event: InAppDismissEvent) { target.iamWillDismiss?(event: AOAInAppDismissEvent(event)) }
+    func iamDidDismiss(event: InAppDismissEvent) { target.iamDidDismiss?(event: AOAInAppDismissEvent(event)) }
+}
 
-    init(_ listener: AOAIamListener) {
-        self.objcListener = listener
-    }
+@MainActor
+private final class AOAInAppClickAdapter: InAppClickListener {
+    let target: AOAInAppClickListener
+    init(_ target: AOAInAppClickListener) { self.target = target }
 
-    func iamWillDisplay(event: InAppWillDisplayEvent) {
-        objcListener?.iamWillDisplay?(event: AOAInAppWillDisplayEvent(event))
-    }
-
-    func iamDidDisplay(event: InAppDisplayEvent) {
-        objcListener?.iamDidDisplay?(event: AOAInAppDisplayEvent(event))
-    }
-
-    func iamWillDismiss(event: InAppDismissEvent) {
-        objcListener?.iamWillDismiss?(event: AOAInAppDismissEvent(event))
-    }
-
-    func iamDidDismiss(event: InAppDismissEvent) {
-        objcListener?.iamDidDismiss?(event: AOAInAppDismissEvent(event))
-    }
-
-    func iamDidClick(event: InAppClickEvent) {
-        objcListener?.iamDidClick?(event: AOAInAppClickEvent(event))
-    }
-
-    func iamDidError(_ error: InAppError) {
-        objcListener?.iamDidError?(error.nsError)
-    }
+    func iamDidClick(event: InAppClickEvent) { target.iamDidClick(event: AOAInAppClickEvent(event)) }
 }

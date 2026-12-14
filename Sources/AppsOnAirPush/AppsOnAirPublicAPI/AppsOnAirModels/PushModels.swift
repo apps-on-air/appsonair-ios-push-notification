@@ -232,6 +232,16 @@ public struct PushError: Error, Sendable {
         /// Neither APNs callback arrived after registerForRemoteNotifications(): usually another
         /// library proxies the AppDelegate, or the device had no network.
         case apnsCallbackNotReceived
+        /// In-app messages: a CDN file could not be fetched and there is no saved copy.
+        case iamFetchFailed
+        /// In-app messages: the message did not report `rendered` within 5 s.
+        case iamRenderTimeout
+        /// In-app messages: the message failed to load or render (page error, WebView crash).
+        case iamRenderFailed
+        /// In-app messages: a tapped action was refused (unknown id, blocked URL, missing permission string).
+        case iamActionRejected
+        /// In-app messages: a message needs a newer bridge than this SDK speaks.
+        case iamUnsupportedMessage
         case unknown
     }
     public let code: Code

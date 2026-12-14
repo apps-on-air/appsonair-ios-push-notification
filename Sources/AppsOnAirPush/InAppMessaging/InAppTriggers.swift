@@ -1,247 +1,168 @@
 import Foundation
 
-// MARK: - InAppTriggers
-//
-// In-memory trigger state and display queue.
-//
-// Trigger kinds:
-//   • APP_OPEN      — fires automatically on cold start and each foreground return.
-//   • CUSTOM        — fired by host app via AppPushService.InAppMessages.addTrigger(name:value:).
-//   • SESSION_TIME  — passes when current session duration >= threshold seconds.
-//   • MIN_TIME_SINCE — passes when seconds since last display of this message >= threshold.
-//
-// A message triggers when ANY outer OR-group passes; within a group ALL conditions must pass.
-// Empty triggers array → treated as [[ APP_OPEN ]] (show once per session on foreground).
-//
-// Display queue: one message at a time, 500 ms minimum gap between shows, deduped by ID.
+// MARK: - Trigger store
 
-final class InAppTriggers {
+/// The app's in-memory triggers (§4.4, §8.5): `addTrigger(s)`, `removeTrigger(s)`,
+/// `clearTriggers`. Never saved: a new process starts with none. Each change bumps a sequence
+/// number per key, so the engine can tell whether a key a message uses changed since that message
+/// last showed ("re-triggered"). Main actor: the public API hops here.
+@MainActor
+final class IamTriggerStore {
 
-    // MARK: - State
+    static let maxKeyChars = 128
+    static let maxTextChars = 512
 
-    private var fired: [String: String] = [:]   // trigger name → value (from addTrigger)
-    private var appOpenFired = false
-    private var sessionStartedAt: Date = Date() // reset on each foreground; init = cold start
+    private var values: [String: IamScalar] = [:]
+    private var changedAt: [String: Int] = [:]
+    private(set) var sequence = 0
+    /// Told the keys that changed.
+    var onChange: ((Set<String>) -> Void)?
 
-    // Display queue
-    private var pending: [InAppMessage] = []
-    private var isShowing = false
-    private var lastShownAt: Date?
-    private let minGap: TimeInterval = 0.5
+    func snapshot() -> [String: IamScalar] { values }
 
-    // MARK: - Trigger state
+    func add(_ key: String, _ value: Any) { addAll([key: value]) }
 
-    func fireAppOpen() {
-        appOpenFired = true
-        sessionStartedAt = Date()
-        // TODO: I9 — When session total time tracking is added, snapshot the session start
-        //   here and in InAppController.start() so SESSION_TIME can measure elapsed seconds.
-        //   Also update InAppEligibility.evaluate() to include sessionElapsed in session_total_time.
-    }
-
-    func addTrigger(name: String, value: String) { fired[name] = value }
-
-    func removeTrigger(name: String) { fired.removeValue(forKey: name) }
-
-    func clearAll() {
-        fired.removeAll()
-        appOpenFired = false
-        // Note: sessionStartedAt is intentionally NOT reset here — the session is still running.
-    }
-
-    // MARK: - Matching
-
-    /// Return messages from `messages` whose trigger condition is currently satisfied,
-    /// sorted by priority descending.
-    ///
-    /// - Parameter lastShownAt: Closure returning the last display date for a message ID.
-    ///   Used to evaluate MIN_TIME_SINCE triggers. Pass `eligibility.lastShownAt(for:)`.
-    func match(messages: [InAppMessage], lastShownAt: (String) -> Date?) -> [InAppMessage] {
-        let now = Date()
-        let sessionDuration = now.timeIntervalSince(sessionStartedAt)
-
-        let matched = messages
-            .filter { matchesTriggers($0, sessionDuration: sessionDuration, lastShownAt: lastShownAt, now: now) }
-            .sorted { $0.priority > $1.priority }
-
-        // APP_OPEN fires once per foreground; reset so subsequent evaluate calls
-        // (triggered by dismiss → re-evaluate) don't re-match the same messages.
-        if matched.contains(where: { usesAppOpenTrigger($0) }) {
-            appOpenFired = false
+    /// Values must be text (≤ 512 chars), numbers or booleans; bad entries are skipped with a WARN.
+    func addAll(_ triggers: [String: Any]) {
+        var changed = Set<String>()
+        for (key, raw) in triggers {
+            guard let value = normalize(key, raw) else { continue }
+            // Re-adding the same value is not a change (open decision 14; Android does the same).
+            if values[key] == value { continue }
+            values[key] = value
+            sequence += 1
+            changedAt[key] = sequence
+            changed.insert(key)
         }
-        return matched
+        notify(changed)
     }
 
-    private func usesAppOpenTrigger(_ msg: InAppMessage) -> Bool {
-        if msg.triggers.isEmpty { return true }  // empty triggers == APP_OPEN
-        return msg.triggers.contains { group in group.contains { $0.kind == .appOpen } }
-    }
+    func remove(_ key: String) { removeAll([key]) }
 
-    // MARK: - Trigger evaluation
-
-    private func matchesTriggers(
-        _ msg: InAppMessage,
-        sessionDuration: TimeInterval,
-        lastShownAt: (String) -> Date?,
-        now: Date
-    ) -> Bool {
-        let groups = msg.triggers
-
-        // Empty triggers array → behave as a single [[APP_OPEN]] group.
-        if groups.isEmpty {
-            return appOpenFired
+    func removeAll(_ keys: [String]) {
+        var changed = Set<String>()
+        for key in keys where values.removeValue(forKey: key) != nil {
+            sequence += 1
+            changedAt[key] = sequence
+            changed.insert(key)
         }
-
-        // OR: message triggers if ANY group passes.
-        return groups.contains { group in
-            matchesGroup(group, messageId: msg.id, sessionDuration: sessionDuration,
-                         lastShownAt: lastShownAt, now: now)
-        }
+        notify(changed)
     }
 
-    /// AND: all conditions in the group must pass.
-    private func matchesGroup(
-        _ group: [InAppTrigger],
-        messageId: String,
-        sessionDuration: TimeInterval,
-        lastShownAt: (String) -> Date?,
-        now: Date
-    ) -> Bool {
-        group.allSatisfy { trigger in
-            matchesTrigger(trigger, messageId: messageId, sessionDuration: sessionDuration,
-                           lastShownAt: lastShownAt, now: now)
-        }
+    func clear() { removeAll(Array(values.keys)) }
+
+    /// True when any of `keys` changed after `sequence` was read.
+    func changed(since sequence: Int, keys: Set<String>) -> Bool {
+        keys.contains { (changedAt[$0] ?? 0) > sequence }
     }
 
-    private func matchesTrigger(
-        _ trigger: InAppTrigger,
-        messageId: String,
-        sessionDuration: TimeInterval,
-        lastShownAt: (String) -> Date?,
-        now: Date
-    ) -> Bool {
-        switch trigger.kind {
+    private func normalize(_ key: String, _ raw: Any) -> IamScalar? {
+        if key.trimmingCharacters(in: .whitespaces).isEmpty || key.count > Self.maxKeyChars {
+            return reject(key, "key empty or longer than \(Self.maxKeyChars)")
+        }
+        guard let value = IamScalar(any: raw) else { return reject(key, "value must be text, a number or a boolean") }
+        if case .string(let s) = value, s.count > Self.maxTextChars {
+            return reject(key, "text longer than \(Self.maxTextChars)")
+        }
+        return value
+    }
 
-        case .appOpen:
-            return appOpenFired
+    private func reject(_ key: String, _ reason: String) -> IamScalar? {
+        AppPushService.log("IAM: trigger \"\(key.prefix(64))\" ignored — \(reason).", level: .warn)
+        return nil
+    }
 
+    private func notify(_ changed: Set<String>) {
+        guard !changed.isEmpty else { return }
+        onChange?(changed)
+    }
+}
+
+// MARK: - Trigger evaluation
+
+/// What the triggers are evaluated against at one moment.
+struct IamTriggerContext: Sendable {
+    var triggers: [String: IamScalar]
+    /// Foreground time since the session started.
+    var sessionElapsedMs: Int
+    /// Since the last message (any) became visible; nil = none yet.
+    var sinceLastShownMs: Int?
+    /// This is the session's app-open check: messages with no triggers may match.
+    var appOpen: Bool
+}
+
+/// `matched` now; else, when a timer could make it match, check again in `recheckInMs`.
+struct IamTriggerResult: Sendable, Equatable {
+    var matched: Bool
+    var recheckInMs: Int? = nil
+}
+
+/// Pure trigger evaluation (§4.4, §8.5): OR between groups, AND inside a group. No triggers =
+/// "on app open", matched only by the session's app-open check. SESSION_TIME and MIN_TIME_SINCE
+/// count seconds with 0.3 s tolerance and honour their operator; an unmet `GREATER*` timer gives
+/// a recheck time when every other condition of its group can be met by waiting.
+enum IamTriggerEvaluator {
+
+    static let timerToleranceMs = 300
+
+    static func evaluate(_ delivery: IamDelivery, _ context: IamTriggerContext) -> IamTriggerResult {
+        if delivery.isOnAppOpen { return IamTriggerResult(matched: context.appOpen) }
+        var recheck: Int?
+        for group in delivery.triggers {
+            var allMet = true
+            var waitMs = 0
+            var waitable = true
+            for condition in group where !holds(condition, context) {
+                allMet = false
+                if let wait = timeUntilHolds(condition, context) { waitMs = max(waitMs, wait) } else { waitable = false }
+            }
+            if allMet { return IamTriggerResult(matched: true) }
+            if waitable { recheck = min(recheck ?? .max, waitMs) }
+        }
+        return IamTriggerResult(matched: false, recheckInMs: recheck)
+    }
+
+    static func holds(_ c: IamTriggerCondition, _ context: IamTriggerContext) -> Bool {
+        switch c.kind {
         case .custom:
-            return matchesCustomTrigger(trigger)
-
+            return IamCompare.compare(c.op, expected: c.value, actual: c.property.flatMap { context.triggers[$0] })
         case .sessionTime:
-            // Value is minimum session duration in seconds.
-            guard let threshold = trigger.value?.numericValue else { return false }
-            // TODO: I9 — sessionDuration here measures time since the last foreground event
-            //   (fireAppOpen). If the user stays in the app without backgrounding, this is
-            //   the full session. If session continuity needs BE alignment (e.g. server-side
-            //   session boundaries), revisit this calculation. BE spec ref: D9.
-            return sessionDuration >= threshold
-
+            return timer(c, elapsedMs: context.sessionElapsedMs)
         case .minTimeSince:
-            // Value is minimum seconds that must have elapsed since this message was last shown.
-            guard let threshold = trigger.value?.numericValue else { return false }
-            guard let last = lastShownAt(messageId) else {
-                // Never shown → condition always passes.
-                return true
-            }
-            return now.timeIntervalSince(last) >= threshold
+            // Nothing shown yet counts as "a very long time ago".
+            guard let since = context.sinceLastShownMs else { return c.op == .greater || c.op == .greaterOrEqual }
+            return timer(c, elapsedMs: since)
         }
     }
 
-    // MARK: - CUSTOM trigger operator evaluation
-
-    private func matchesCustomTrigger(_ trigger: InAppTrigger) -> Bool {
-        guard let property = trigger.property else { return false }
-        let op = trigger.operator ?? "EQUAL"
-
-        switch op {
-        case "EXISTS":
-            return fired[property] != nil
-        case "NOT_EXISTS":
-            return fired[property] == nil
-        default:
-            guard let firedValue = fired[property] else { return false }
-
-            if op == "IN" {
-                guard let arr = trigger.value?.arrayValue else { return false }
-                return arr.contains(firedValue)
-            }
-
-            // Try numeric comparison first (fired values are strings, parse if possible).
-            if let lhsNum = Double(firedValue), let rhsNum = trigger.value?.numericValue {
-                return applyNumericOp(op, lhs: lhsNum, rhs: rhsNum)
-            }
-
-            // Fall back to string comparison.
-            guard let rhsStr = trigger.value?.stringValue else { return false }
-            switch op {
-            case "EQUAL":     return firedValue == rhsStr
-            case "NOT_EQUAL": return firedValue != rhsStr
-            default:
-                AppPushService.log("IAM trigger: unsupported string op '\(op)'", level: .warn)
-                return false
-            }
+    /// Milliseconds until an unmet timer condition holds by itself; nil = time won't fix it.
+    private static func timeUntilHolds(_ c: IamTriggerCondition, _ context: IamTriggerContext) -> Int? {
+        guard c.op == .greater || c.op == .greaterOrEqual, let seconds = c.timerSeconds else { return nil }
+        let elapsed: Int
+        switch c.kind {
+        case .sessionTime: elapsed = context.sessionElapsedMs
+        case .minTimeSince:
+            guard let since = context.sinceLastShownMs else { return nil }
+            elapsed = since
+        case .custom: return nil
         }
+        let thresholdMs = Int(seconds * 1000)
+        // GREATER needs strictly more: one millisecond past the tolerance line.
+        let extra = c.op == .greater ? 1 : 0
+        return max(0, thresholdMs - timerToleranceMs - elapsed + extra)
     }
 
-    private func applyNumericOp(_ op: String, lhs: Double, rhs: Double) -> Bool {
-        switch op {
-        case "EQUAL":            return lhs == rhs
-        case "NOT_EQUAL":        return lhs != rhs
-        case "GREATER":          return lhs > rhs
-        case "GREATER_OR_EQUAL": return lhs >= rhs
-        case "LESS":             return lhs < rhs
-        case "LESS_OR_EQUAL":    return lhs <= rhs
-        default:                 return false
+    private static func timer(_ c: IamTriggerCondition, elapsedMs: Int) -> Bool {
+        guard let seconds = c.timerSeconds else { return false }
+        let thresholdMs = seconds * 1000
+        let withTolerance = Double(elapsedMs + timerToleranceMs)
+        let elapsed = Double(elapsedMs)
+        switch c.op {
+        case .greater: return withTolerance > thresholdMs
+        case .greaterOrEqual: return withTolerance >= thresholdMs
+        case .less: return elapsed < thresholdMs
+        case .lessOrEqual: return elapsed <= thresholdMs
+        default: return false
         }
-    }
-
-    // MARK: - Display queue
-
-    /// Add matched messages to the display queue (deduped by ID).
-    /// Shows the highest-priority pending message if none is currently on screen.
-    func enqueue(messages: [InAppMessage], present: @escaping @Sendable (InAppMessage) -> Void) {
-        // Dedup: skip messages already in the queue.
-        for msg in messages where !pending.contains(where: { $0.id == msg.id }) {
-            pending.append(msg)
-        }
-        // Keep queue sorted by priority descending.
-        pending.sort { $0.priority > $1.priority }
-
-        guard !isShowing, let message = pending.first else { return }
-        pending.removeFirst()
-        isShowing = true
-
-        // Consume custom triggers so the same CUSTOM-triggered message cannot
-        // re-match without the host app calling addTrigger() again.
-        fired.removeAll()
-
-        // Enforce 500 ms minimum gap between consecutive shows.
-        let delay: TimeInterval
-        if let last = lastShownAt {
-            delay = max(0, minGap - Date().timeIntervalSince(last))
-        } else {
-            delay = 0
-        }
-
-        // TODO: I8 — After present() is called (message is on screen), the presenter will
-        //   call InAppController.notifyDisplay(messageId:), which should fire the
-        //   IMPRESSION event via InAppEventQueue.enqueue(type: .impression, ...).
-        //   BE spec ref: S2 POST /v1/in-app-messages/:id/impression.
-
-        if delay > 0 {
-            DispatchQueue.main.asyncAfter(deadline: .now() + delay) { present(message) }
-        } else {
-            present(message)
-        }
-    }
-
-    /// Called by the presenter when a message is dismissed.
-    /// Unblocks the queue so the next pending message can be shown.
-    func notifyDismissed() {
-        isShowing = false
-        lastShownAt = Date()
-        // The InAppController re-calls evaluateAndDisplay() after this, which
-        // calls enqueue() again — draining the next pending message if any.
     }
 }

@@ -99,6 +99,11 @@ public enum AOAPushErrorCode: Int {
     case apnsRegistrationFailed = 2
     case unknown               = 3
     case apnsCallbackNotReceived = 4
+    case iamFetchFailed        = 5
+    case iamRenderTimeout      = 6
+    case iamRenderFailed       = 7
+    case iamActionRejected     = 8
+    case iamUnsupportedMessage = 9
 }
 
 // MARK: - AOAInAppDismissReason
@@ -114,6 +119,8 @@ public enum AOAInAppDismissReason: Int {
     case paused      = 5
     case expired     = 6
     case system      = 7
+    /// A tapped action closed the message.
+    case action      = 8
 }
 
 extension InAppDismissReason {
@@ -127,40 +134,8 @@ extension InAppDismissReason {
         case .paused:      return .paused
         case .expired:     return .expired
         case .system:      return .system
+        case .action:      return .action
         }
-    }
-}
-
-// MARK: - AOAInAppErrorCode
-
-/// ObjC-compatible wrapper for InAppError.Code.
-@objc(AOAInAppErrorCode)
-public enum AOAInAppErrorCode: Int {
-    case iamNotEnabled       = 0
-    case fetchFailed         = 1
-    case renderTimeout       = 2
-    case noEligibleMessages  = 3
-    case consentNotGiven     = 4
-    case previewNotFound     = 5
-}
-
-extension InAppError {
-    /// Convert to NSError for ObjC consumption.
-    var nsError: NSError {
-        let code: AOAInAppErrorCode
-        switch self.code {
-        case .iamNotEnabled:      code = .iamNotEnabled
-        case .fetchFailed:        code = .fetchFailed
-        case .renderTimeout:      code = .renderTimeout
-        case .noEligibleMessages: code = .noEligibleMessages
-        case .consentNotGiven:    code = .consentNotGiven
-        case .previewNotFound:    code = .previewNotFound
-        }
-        return NSError(
-            domain: "AOAInAppErrorDomain",
-            code: code.rawValue,
-            userInfo: [NSLocalizedDescriptionKey: message]
-        )
     }
 }
 
@@ -175,6 +150,11 @@ extension PushError {
         case .permissionDenied:      code = .permissionDenied
         case .apnsRegistrationFailed: code = .apnsRegistrationFailed
         case .apnsCallbackNotReceived: code = .apnsCallbackNotReceived
+        case .iamFetchFailed:        code = .iamFetchFailed
+        case .iamRenderTimeout:      code = .iamRenderTimeout
+        case .iamRenderFailed:       code = .iamRenderFailed
+        case .iamActionRejected:     code = .iamActionRejected
+        case .iamUnsupportedMessage: code = .iamUnsupportedMessage
         case .unknown:               code = .unknown
         }
         return NSError(

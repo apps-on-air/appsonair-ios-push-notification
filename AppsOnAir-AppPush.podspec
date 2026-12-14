@@ -32,7 +32,7 @@ Pod::Spec.new do |s|
   s.subspec 'Core' do |core|
     core.source_files = 'Sources/AppsOnAirPush/**/*.swift',
                         'Sources/AppsOnAirPushShared/**/*.swift'
-    core.frameworks   = 'UIKit', 'UserNotifications', 'Security', 'BackgroundTasks'
+    core.frameworks   = 'UIKit', 'UserNotifications', 'Security', 'BackgroundTasks', 'WebKit', 'SafariServices', 'CryptoKit'
     # Shared device/app metadata + app-id resolution used by AppsOnAirDeviceInfo.
     # ~> 1.2 allows >= 1.2.0, < 2.0 — mirrors the SPM `from: "1.2.3"` (upToNextMajor) rule
     # so CocoaPods and SPM resolve Core to the same compatible range.
