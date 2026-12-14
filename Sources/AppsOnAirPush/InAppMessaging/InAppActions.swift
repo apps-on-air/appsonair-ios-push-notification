@@ -20,7 +20,15 @@ enum IamUrlRules {
         case rejected(String)
     }
 
-    static func check(_ type: InAppActionType, _ url: String?) -> Check {
+    /// URL schemes the app itself registers (`CFBundleURLTypes`), lower case.
+    static let appSchemes: Set<String> = {
+        let types = Bundle.main.object(forInfoDictionaryKey: "CFBundleURLTypes") as? [[String: Any]] ?? []
+        return Set(types.flatMap { ($0["CFBundleURLSchemes"] as? [String]) ?? [] }.map { $0.lowercased() })
+    }()
+
+    /// `appSchemes`: DEEP_LINK may only open the app itself — one of its own schemes, or an
+    /// https/http universal link (item 72); never another app (`whatsapp://`, `itms-apps:`).
+    static func check(_ type: InAppActionType, _ url: String?, appSchemes: Set<String> = IamUrlRules.appSchemes) -> Check {
         guard let raw = url?.trimmingCharacters(in: .whitespaces), !raw.isEmpty else { return .rejected("no url") }
         if raw.count > maxLength { return .rejected("url longer than \(maxLength)") }
         if raw.unicodeScalars.contains(where: { CharacterSet.controlCharacters.contains($0) || $0 == " " }) {
@@ -39,6 +47,9 @@ enum IamUrlRules {
             if web && (parsed.host ?? "").isEmpty { return .rejected("url has no host") }
         case .deepLink:
             if web && (parsed.host ?? "").isEmpty { return .rejected("url has no host") }
+            if !web && !appSchemes.contains(scheme) {
+                return .rejected("scheme \"\(scheme)\" is not one of the app's own URL schemes")
+            }
         default:
             return .rejected("\(type.rawValue) takes no url")
         }
@@ -68,14 +79,16 @@ protocol IamActionHost: AnyObject {
 protocol IamActionEffects: AnyObject {
     /// The app's URL handler. True = the app took it, the SDK opens nothing.
     func handleUrl(_ result: InAppClickResult) -> Bool
-    func openInBrowser(_ url: URL)
+    /// `done(false)` when nothing could open it.
+    func openInBrowser(_ url: URL, done: @escaping @MainActor (Bool) -> Void)
     /// `SFSafariViewController`; false when it can't (not http/https, no window).
     func openInApp(_ url: URL) -> Bool
     /// Deep links stay in the host app: universal links only for http(s), never the browser.
-    func openDeepLink(_ url: URL)
+    /// `done(false)` when the app has no screen for it.
+    func openDeepLink(_ url: URL, done: @escaping @MainActor (Bool) -> Void)
     func requestPushPermission()
-    /// False when the app's Info.plist has no location purpose string.
-    func requestLocationPermission(_ precision: IamLocationPrecision) -> Bool
+    /// Nil when the prompt was asked; otherwise why it could not be.
+    func requestLocationPermission(_ precision: IamLocationPrecision) -> String?
 }
 
 /// Runs one tap (SDK scope §12, master §8.9, item 60):
@@ -94,9 +107,12 @@ final class IamActionExecutor {
     private weak var host: IamActionHost?
     private let effects: IamActionEffects
     private let clock: () -> Int
+    private let appSchemes: Set<String>
     private var lastTapAt: Int?
 
-    init(message: IamMessage, host: IamActionHost, effects: IamActionEffects, clock: @escaping () -> Int = iamUptimeMs) {
+    init(message: IamMessage, host: IamActionHost, effects: IamActionEffects, clock: @escaping () -> Int = iamUptimeMs,
+         appSchemes: Set<String> = IamUrlRules.appSchemes) {
+        self.appSchemes = appSchemes
         self.message = message
         self.host = host
         self.effects = effects
@@ -143,25 +159,28 @@ final class IamActionExecutor {
         case .pushPrompt:
             effects.requestPushPermission()
         case .locationPrompt:
-            if !effects.requestLocationPermission(action.precision) {
-                reject("location prompt: the app's Info.plist has no NSLocationWhenInUseUsageDescription")
+            if let reason = effects.requestLocationPermission(action.precision) {
+                reject("location prompt: \(reason)")
             }
         case .openURL:
             guard let url = allowedUrl(action) else { return }
             if effects.handleUrl(result) { return }
-            switch action.target {
-            case .inApp: if !effects.openInApp(url) { effects.openInBrowser(url) }
-            case .browser: effects.openInBrowser(url)
+            if action.target == .inApp && effects.openInApp(url) { return }
+            // Held until the system answers: the message may already be gone by then.
+            effects.openInBrowser(url) { ok in
+                if !ok { self.reject("action \(action.id): no app could open the url") }
             }
         case .deepLink:
             guard let url = allowedUrl(action) else { return }
             if effects.handleUrl(result) { return }
-            effects.openDeepLink(url)
+            effects.openDeepLink(url) { ok in
+                if !ok { self.reject("action \(action.id): the app has no screen for this deep link") }
+            }
         }
     }
 
     private func allowedUrl(_ action: IamAction) -> URL? {
-        switch IamUrlRules.check(action.type, action.url) {
+        switch IamUrlRules.check(action.type, action.url, appSchemes: appSchemes) {
         case .allowed(let url):
             if url.scheme?.lowercased() == "http" { AppPushService.log("IAM: action \(action.id) opens a plain http url.", level: .warn) }
             return url
@@ -173,7 +192,12 @@ final class IamActionExecutor {
 
     private func reject(_ reason: String) {
         AppPushService.log("IAM: action rejected — \(reason) (message \(message.id)).", level: .warn)
-        host?.reportError(.iamActionRejected, reason)
+        if let host {
+            host.reportError(.iamActionRejected, reason)
+        } else {
+            // The message closed before an async open answered.
+            AppPushService.emitError(PushError(code: .iamActionRejected, message: "In-app message \(message.id): \(reason)"))
+        }
     }
 
     private func debug(_ text: String) { AppPushService.log("IAM: \(text)", level: .debug) }
@@ -219,7 +243,7 @@ final class IamSystemActionEffects: IamActionEffects {
         AppPushService.Notifications.requestPermission(fallbackToSettings: true)
     }
 
-    func requestLocationPermission(_ precision: IamLocationPrecision) -> Bool {
+    func requestLocationPermission(_ precision: IamLocationPrecision) -> String? {
         IamLocationPrompt.shared.request()
     }
 }
@@ -240,18 +264,23 @@ final class IamLocationPrompt {
     // CLAuthorizationStatus raw values.
     private enum Status: Int { case notDetermined = 0, restricted = 1, denied = 2, always = 3, whenInUse = 4 }
 
-    func request() -> Bool {
-        guard Bundle.main.object(forInfoDictionaryKey: "NSLocationWhenInUseUsageDescription") is String,
-              let cls = NSClassFromString("CLLocationManager") as? NSObject.Type else { return false }
+    /// Nil when asked (or already answered); otherwise why not.
+    func request() -> String? {
+        guard Bundle.main.object(forInfoDictionaryKey: "NSLocationWhenInUseUsageDescription") is String else {
+            return "the app's Info.plist has no NSLocationWhenInUseUsageDescription"
+        }
+        guard let cls = NSClassFromString("CLLocationManager") as? NSObject.Type else {
+            return "CoreLocation is not linked into the app"
+        }
         let m = manager ?? cls.init()
         manager = m
         let status = currentStatus(m)
         guard status == .notDetermined else {
             onResult?(status == .always || status == .whenInUse)
-            return true
+            return nil
         }
         let selector = NSSelectorFromString("requestWhenInUseAuthorization")
-        guard m.responds(to: selector) else { return false }
+        guard m.responds(to: selector) else { return "CLLocationManager can't request authorization" }
         m.perform(selector)
         // The system alert makes the app inactive; the answer is readable once it is active again.
         observer.map(NotificationCenter.default.removeObserver)
@@ -266,7 +295,7 @@ final class IamLocationPrompt {
                 prompt.onResult?(status == .always || status == .whenInUse)
             }
         }
-        return true
+        return nil
     }
 
     private func currentStatus(_ m: NSObject) -> Status {

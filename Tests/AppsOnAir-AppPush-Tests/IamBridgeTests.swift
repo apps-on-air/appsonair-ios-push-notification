@@ -171,7 +171,11 @@ final class IamUrlRulesTests: XCTestCase {
         XCTAssertFalse(ok(.openURL, "JavaScript:alert(1)"), "scheme lower-cased first")
         XCTAssertFalse(ok(.deepLink, "DATA:text/html,x"))
         XCTAssertFalse(ok(.openURL, "myapp://x"), "OPEN_URL is web, mail and phone only")
-        XCTAssertTrue(ok(.deepLink, "myapp://x"))
+        XCTAssertTrue(IamUrlRules.check(.deepLink, "MyApp://x", appSchemes: ["myapp"]) == .allowed(URL(string: "MyApp://x")!))
+        // item 72: deep links never open another app.
+        XCTAssertFalse(ok(.deepLink, "whatsapp://send"))
+        XCTAssertFalse(ok(.deepLink, "itms-apps://x"))
+        XCTAssertTrue(ok(.deepLink, "https://example.test/universal"))
         XCTAssertFalse(ok(.openURL, "https:///nohost"))
         XCTAssertFalse(ok(.openURL, "https://x.test/a b"))
         XCTAssertFalse(ok(.openURL, "https://x.test/" + String(repeating: "a", count: 2048)))
@@ -196,12 +200,13 @@ final class IamActionExecutorTests: XCTestCase {
         var log: [String] = []
         var handled = false
         var hasPurpose = true
+        var opens = true
         func handleUrl(_ result: InAppClickResult) -> Bool { log.append("handler:\(result.actionId)"); return handled }
-        func openInBrowser(_ url: URL) { log.append("browser:\(url.absoluteString)") }
+        func openInBrowser(_ url: URL, done: @escaping @MainActor (Bool) -> Void) { log.append("browser:\(url.absoluteString)"); done(opens) }
         func openInApp(_ url: URL) -> Bool { log.append("inapp:\(url.absoluteString)"); return true }
-        func openDeepLink(_ url: URL) { log.append("deeplink:\(url.absoluteString)") }
+        func openDeepLink(_ url: URL, done: @escaping @MainActor (Bool) -> Void) { log.append("deeplink:\(url.absoluteString)"); done(opens) }
         func requestPushPermission() { log.append("push") }
-        func requestLocationPermission(_ precision: IamLocationPrecision) -> Bool { log.append("location"); return hasPurpose }
+        func requestLocationPermission(_ precision: IamLocationPrecision) -> String? { log.append("location"); return hasPurpose ? nil : "no purpose string" }
     }
 
     var now = 0
@@ -212,7 +217,7 @@ final class IamActionExecutorTests: XCTestCase {
         host = Host()
         effects = Effects()
         let m = IamFixtures.message(extra: #""pages":[{"id":"p1"},{"id":"p2"}],"actions":\#(actions)"#)
-        return IamActionExecutor(message: m, host: host, effects: effects, clock: { [unowned self] in self.now })
+        return IamActionExecutor(message: m, host: host, effects: effects, clock: { [unowned self] in self.now }, appSchemes: ["myapp"])
     }
 
     func testOrder_recordNotifyDismissRun() {
@@ -273,6 +278,17 @@ final class IamActionExecutorTests: XCTestCase {
         now = 1_000
         x.onAction("l", pageId: nil)
         XCTAssertEqual(host.log.last, "error:iamActionRejected")
+    }
+
+    func testFailedOpenIsRejected() {
+        // item 72
+        let x = executor(#"[{"id":"d","type":"DEEP_LINK","url":"myapp://p","close":false},{"id":"o","type":"OPEN_URL","url":"https://x.test","close":false}]"#)
+        effects.opens = false
+        x.onAction("d", pageId: nil)
+        now = 1_000
+        x.onAction("o", pageId: nil)
+        XCTAssertEqual(host.log.filter { $0 == "error:iamActionRejected" }.count, 2)
+        XCTAssertEqual(effects.log.filter { $0.hasPrefix("deeplink:") || $0.hasPrefix("browser:") }.count, 2)
     }
 
     func testClickResultFields() {
