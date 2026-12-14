@@ -462,7 +462,6 @@ final class IamRuntime {
     private var parsed: [IamMessage] = []
     private var parsedFrom: IamCachedCdnFile?
     private var appVersion = ""
-    private var currentPresenter: IamPresenter?
 
     func addLifecycleListener(_ l: InAppLifecycleListener) {
         if !lifecycleListeners.contains(where: { $0 === l }) { lifecycleListeners.append(l) }

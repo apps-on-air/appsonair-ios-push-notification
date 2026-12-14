@@ -16,7 +16,9 @@ enum IamWindows {
     static func topViewController() -> UIViewController? {
         guard let scene = activeScene() else { return nil }
         let windows = scene.windows.filter { !($0 is IamPassthroughWindow) && !$0.isHidden }
-        let window = windows.first { $0.isKeyWindow } ?? windows.first
+        // While the SDK window is key no app window is: then the app's normal-level window, not
+        // a toast or debug overlay window (item 75).
+        let window = windows.first { $0.isKeyWindow } ?? windows.first { $0.windowLevel == .normal } ?? windows.first
         var top = window?.rootViewController
         while let presented = top?.presentedViewController, !presented.isBeingDismissed { top = presented }
         return top
@@ -60,6 +62,8 @@ struct IamCardGeometry {
 @MainActor
 protocol IamContainerDelegate: AnyObject {
     func containerRequestedDismiss(_ reason: InAppDismissReason)
+    /// The container is on screen again, e.g. after something it presented went away.
+    func containerDidAppear()
     func containerEnvironmentChanged()
     func containerThemeChanged()
 }
@@ -84,14 +88,56 @@ final class IamContainerViewController: UIViewController {
     private var heightConstraint: NSLayoutConstraint?
     private var contentHeight: CGFloat?
     private var lastEnvironmentSize: CGSize = .zero
+    /// The app screen under the message: status bar and rotation follow it (item 75).
+    private weak var host: UIViewController?
+    /// Keyboard frame in screen coordinates; nil while it is down (item 77).
+    private var keyboardFrame: CGRect?
+    private var keyboardObservers: [NSObjectProtocol] = []
 
-    init(message: IamMessage) {
+    init(message: IamMessage, host: UIViewController?) {
         self.message = message
         self.position = message.position == .html ? .modal : message.position
+        self.host = host
         super.init(nibName: nil, bundle: nil)
     }
 
+    // MARK: Status bar and rotation (item 75)
+
+    /// The app's screen right now: looked up on every ask, so a screen pushed or replaced while
+    /// the message is up is followed; the one seen at `show()` is the fallback.
+    private var currentHost: UIViewController? { IamWindows.topViewController() ?? host }
+
+    /// UIKit's own rule: a container (tab bar, navigation, custom) may hand the status bar to a
+    /// child; follow that chain to the screen that actually decides.
+    private static func resolve(_ vc: UIViewController?, _ child: (UIViewController) -> UIViewController?) -> UIViewController? {
+        var current = vc
+        for _ in 0..<16 {
+            guard let c = current, let next = child(c), next !== c else { break }
+            current = next
+        }
+        return current
+    }
+
+    private var statusBarStyleSource: UIViewController? { Self.resolve(currentHost) { $0.childForStatusBarStyle } }
+    private var statusBarHiddenSource: UIViewController? { Self.resolve(currentHost) { $0.childForStatusBarHidden } }
+
+    override var preferredStatusBarStyle: UIStatusBarStyle { statusBarStyleSource?.preferredStatusBarStyle ?? .default }
+    override var prefersStatusBarHidden: Bool { statusBarHiddenSource?.prefersStatusBarHidden ?? false }
+    override var preferredStatusBarUpdateAnimation: UIStatusBarAnimation { statusBarHiddenSource?.preferredStatusBarUpdateAnimation ?? .fade }
+    override var supportedInterfaceOrientations: UIInterfaceOrientationMask {
+        currentHost?.supportedInterfaceOrientations ?? super.supportedInterfaceOrientations
+    }
+    override var shouldAutorotate: Bool { currentHost?.shouldAutorotate ?? true }
+    override var prefersHomeIndicatorAutoHidden: Bool {
+        Self.resolve(currentHost) { $0.childForHomeIndicatorAutoHidden }?.prefersHomeIndicatorAutoHidden ?? false
+    }
+
     required init?(coder: NSCoder) { fatalError("init(coder:) not supported") }
+
+    override func viewDidAppear(_ animated: Bool) {
+        super.viewDidAppear(animated)
+        delegate?.containerDidAppear()
+    }
 
     var isBanner: Bool { position == .bannerTop || position == .bannerBottom }
     var blocksApp: Bool { !isBanner }
@@ -103,6 +149,9 @@ final class IamContainerViewController: UIViewController {
         backdrop.translatesAutoresizingMaskIntoConstraints = false
         backdrop.backgroundColor = backdropColor()
         backdrop.isUserInteractionEnabled = !isBanner
+        // Nothing is seen, tappable or read out until the page has rendered (item 70).
+        backdrop.alpha = 0
+        view.accessibilityElementsHidden = true
         view.addSubview(backdrop)
         pin(backdrop, to: view)
         if !isBanner {
@@ -120,9 +169,39 @@ final class IamContainerViewController: UIViewController {
             swipe.direction = position == .bannerTop ? .up : .down
             card.addGestureRecognizer(swipe)
         }
-        // VoiceOver stays inside a blocking message (item 57).
-        view.accessibilityViewIsModal = blocksApp
-        card.accessibilityViewIsModal = blocksApp
+
+        let center = NotificationCenter.default
+        keyboardObservers = [UIResponder.keyboardWillChangeFrameNotification, UIResponder.keyboardWillHideNotification].map { name in
+            center.addObserver(forName: name, object: nil, queue: .main) { [weak self] note in
+                let frame = (note.userInfo?[UIResponder.keyboardFrameEndUserInfoKey] as? NSValue)?.cgRectValue
+                let hiding = note.name == UIResponder.keyboardWillHideNotification
+                MainActor.assumeIsolated {
+                    guard let self else { return }
+                    self.keyboardFrame = hiding ? nil : frame
+                    self.delegate?.containerEnvironmentChanged()
+                }
+            }
+        }
+    }
+
+    /// The message is gone: stop listening.
+    func detach() {
+        keyboardObservers.forEach(NotificationCenter.default.removeObserver)
+        keyboardObservers.removeAll()
+    }
+
+    /// The page rendered and the message is about to appear: it becomes readable, and a
+    /// blocking one keeps VoiceOver inside it (items 57, 70).
+    func prepareReveal() {
+        view.accessibilityElementsHidden = false
+        setAccessibilityModal(blocksApp)
+        setNeedsStatusBarAppearanceUpdate()
+    }
+
+    /// Off while a Safari view is presented over the message, so VoiceOver can reach it (item 82).
+    func setAccessibilityModal(_ modal: Bool) {
+        view.accessibilityViewIsModal = modal
+        card.accessibilityViewIsModal = modal
     }
 
     private func backdropColor() -> UIColor {
@@ -209,13 +288,12 @@ final class IamContainerViewController: UIViewController {
     }
 
     func animateIn(completion: @escaping () -> Void) {
-        let backdropAlpha = backdrop.alpha
         backdrop.alpha = 0
         card.transform = hiddenTransform()
         let fades = fadeOnly || position == .modal
         card.alpha = fades ? 0 : 1
         UIView.animate(withDuration: duration.enter, delay: 0, options: [.curveEaseOut, .allowUserInteraction], animations: {
-            self.backdrop.alpha = backdropAlpha == 0 ? 1 : backdropAlpha
+            self.backdrop.alpha = 1
             self.card.transform = .identity
             self.card.alpha = 1
         }, completion: { _ in
@@ -284,11 +362,23 @@ final class IamContainerViewController: UIViewController {
             env.safeTop = Int(i.top.rounded()); env.safeRight = Int(i.right.rounded())
             env.safeBottom = Int(i.bottom.rounded()); env.safeLeft = Int(i.left.rounded())
         }
+        // The keyboard counts as bottom inset where it covers the page: max(safe area, keyboard),
+        // as Android does with the IME (item 77).
+        let covered = keyboardOverlap()
+        env.safeBottom = max(env.safeBottom, Int(covered.rounded()))
         env.fontScale = Double(UIFontMetrics.default.scaledValue(for: 17) / 17)
         env.reduceMotion = UIAccessibility.isReduceMotionEnabled
         env.theme = theme
         env.dir = UIApplication.shared.userInterfaceLayoutDirection == .rightToLeft ? "rtl" : "ltr"
         return env
+    }
+
+    /// Points of the page (the card; the whole view for full screen) under the keyboard.
+    private func keyboardOverlap() -> CGFloat {
+        guard let keyboardFrame, let window = view.window else { return 0 }
+        let keyboard = window.convert(keyboardFrame, from: window.screen.coordinateSpace)
+        let page = (position == .fullScreen ? view : card).convert(position == .fullScreen ? view.bounds : card.bounds, to: window)
+        return max(0, page.maxY - keyboard.minY)
     }
 
     private func pin(_ v: UIView, to other: UIView) {
@@ -310,7 +400,8 @@ final class IamContainerViewController: UIViewController {
 final class IamPresenter: NSObject, IamDisplay, IamRenderListener, IamActionHost, IamContainerDelegate {
 
     private let message: IamMessage
-    private weak var listener: IamPresenterListener?
+    /// Strong: the engine's relay lives only as long as this display needs it (item 68).
+    private let listener: IamPresenterListener
     private let moreQueued: () -> Bool
     private let language: String
     private let effectsFactory: (IamPresenter) -> IamActionEffects
@@ -331,6 +422,8 @@ final class IamPresenter: NSObject, IamDisplay, IamRenderListener, IamActionHost
     private var autoStartedAt: Date?
     private var autoPausedForBackground = false
     private var autoPausedForVoiceOver = false
+    /// A Safari view is up over the message (item 82).
+    private var overlayUp = false
 
     private var observers: [NSObjectProtocol] = []
 
@@ -350,12 +443,12 @@ final class IamPresenter: NSObject, IamDisplay, IamRenderListener, IamActionHost
     func show() -> Bool {
         guard phase == .idle else { return false }
         guard let scene = IamWindows.activeScene() else {
+            // Not a render failure: the engine puts it back and waits for a window (item 85).
             phase = .gone
-            listener?.onDismissed(message, reason: .system, wasDisplayed: false)
             return false
         }
         phase = .loading
-        let container = IamContainerViewController(message: message)
+        let container = IamContainerViewController(message: message, host: IamWindows.topViewController())
         container.delegate = self
         self.container = container
 
@@ -364,6 +457,9 @@ final class IamPresenter: NSObject, IamDisplay, IamRenderListener, IamActionHost
         window.backgroundColor = .clear
         window.passesThroughOutsideCard = container.isBanner
         window.rootViewController = container
+        // Attached so WebKit lays the page out at full size, but touches go to the app until
+        // the page has rendered (item 70).
+        window.isUserInteractionEnabled = false
         window.isHidden = false
         self.window = window
         container.view.layoutIfNeeded()
@@ -387,7 +483,9 @@ final class IamPresenter: NSObject, IamDisplay, IamRenderListener, IamActionHost
         case .showing:
             phase = .dismissing
             stopAutoDismiss()
-            listener?.onWillDismiss(message, reason: reason)
+            // A Safari view opened over the message closes with it; it can't outlive the window.
+            closeOverlay(animated: true)
+            listener.onWillDismiss(message, reason: reason)
             renderer?.setVisible(false)
             container?.animateOut { [weak self] in self?.teardown(reason) }
         }
@@ -397,6 +495,7 @@ final class IamPresenter: NSObject, IamDisplay, IamRenderListener, IamActionHost
         guard phase != .gone else { return }
         phase = .gone
         stopAutoDismiss()
+        closeOverlay(animated: false)
         observers.forEach(NotificationCenter.default.removeObserver)
         observers.removeAll()
         renderer?.dismiss(moreQueued: moreQueued())
@@ -406,9 +505,10 @@ final class IamPresenter: NSObject, IamDisplay, IamRenderListener, IamActionHost
         window?.isHidden = true
         window?.rootViewController = nil
         window = nil
+        container?.detach()
         container = nil
         if wasKey { previousKeyWindow?.makeKey() }
-        listener?.onDismissed(message, reason: reason, wasDisplayed: displayed)
+        listener.onDismissed(message, reason: reason, wasDisplayed: displayed)
     }
 
     // MARK: IamRenderListener
@@ -416,22 +516,33 @@ final class IamPresenter: NSObject, IamDisplay, IamRenderListener, IamActionHost
     func onRendered(height: Int, pageId: String?) {
         guard phase == .loading, let container, let window else { return }
         container.setContentHeight(height, animated: false)
-        guard listener?.onWillDisplay(message) ?? true else {
-            listener?.onPrevented(message)
+        guard listener.onWillDisplay(message) else {
+            // Only a real preventDefault skips it for the session: if willDisplay also dismissed
+            // it (paused, consent), that dismiss already ended it (item 81).
+            guard phase == .loading else { return }
+            listener.onPrevented(message)
             return teardown(.system)
         }
+        // The app's willDisplay may have paused IAM or withdrawn consent, which dismisses this
+        // display: then it was never seen and must not be counted (item 81).
+        guard phase == .loading, self.window === window else { return }
         phase = .showing
+        window.isUserInteractionEnabled = true
+        container.prepareReveal()
         if container.blocksApp {
             previousKeyWindow = window.windowScene?.windows.first { $0.isKeyWindow }
             window.makeKey()
         }
         renderer?.updateInsets(container.environment())
+        // Counted at reveal, before any tap or page view can be reported (item 76).
+        displayed = true
+        listener.onDisplayed(message, timeToVisibleMs: renderer?.timeToVisibleMs)
+        // didDisplay may dismiss it straight away: no page view and no in-animation then.
+        guard phase == .showing else { return }
+        // The first page is the one `rendered` names; no guessing (item 78).
+        if let pageId { listener.onPageView(message, pageId: pageId) }
         container.animateIn { [weak self] in
             guard let self, self.phase == .showing else { return }
-            self.displayed = true
-            self.listener?.onDisplayed(self.message, timeToVisibleMs: self.renderer?.timeToVisibleMs)
-            // The first page is viewed when the message appears (item 5).
-            if let page = pageId ?? self.message.pages.first { self.listener?.onPageView(self.message, pageId: page) }
             self.startAutoDismiss()
         }
     }
@@ -448,7 +559,7 @@ final class IamPresenter: NSObject, IamDisplay, IamRenderListener, IamActionHost
 
     func onPageView(pageId: String) {
         guard phase == .showing else { return }
-        listener?.onPageView(message, pageId: pageId)
+        listener.onPageView(message, pageId: pageId)
     }
 
     func onCloseRequested() {
@@ -457,7 +568,7 @@ final class IamPresenter: NSObject, IamDisplay, IamRenderListener, IamActionHost
 
     func onRenderFailed(_ failure: IamRenderFailure, detail: String) {
         guard phase != .gone else { return }
-        listener?.onError(message, code: failure.errorCode, detail: "render failed (\(failure.rawValue)): \(detail)")
+        listener.onError(message, code: failure.errorCode, detail: "render failed (\(failure.rawValue)): \(detail)")
         teardown(.system)
     }
 
@@ -467,15 +578,21 @@ final class IamPresenter: NSObject, IamDisplay, IamRenderListener, IamActionHost
     func startDismiss(_ reason: InAppDismissReason) { dismiss(reason) }
     func goToPage(_ pageId: String) { renderer?.goToPage(pageId) }
     func nextPage() { renderer?.nextPage() }
-    func recordClick(_ result: InAppClickResult) { listener?.onClickRecorded(message, result) }
-    func notifyClick(_ result: InAppClickResult) { listener?.onClick(message, result) }
-    func reportError(_ code: PushError.Code, _ text: String) { listener?.onError(message, code: code, detail: text) }
+    func recordClick(_ result: InAppClickResult) { listener.onClickRecorded(message, result) }
+    func notifyClick(_ result: InAppClickResult) { listener.onClick(message, result) }
+    func reportError(_ code: PushError.Code, _ text: String) { listener.onError(message, code: code, detail: text) }
 
     // MARK: IamContainerDelegate
 
     func containerRequestedDismiss(_ reason: InAppDismissReason) {
         guard phase == .showing else { return }
         dismiss(reason)
+    }
+
+    /// Backstop for item 82: if Safari went without its delegate saying so, the overlay is down
+    /// once nothing is presented on the container any more.
+    func containerDidAppear() {
+        if overlayUp && container?.presentedViewController == nil { overlayChanged(isUp: false) }
     }
 
     func containerEnvironmentChanged() {
@@ -498,7 +615,7 @@ final class IamPresenter: NSObject, IamDisplay, IamRenderListener, IamActionHost
 
     private func resumeAutoDismiss() {
         guard let remaining = autoRemaining, autoTimer == nil, phase == .showing,
-              !autoPausedForBackground, !autoPausedForVoiceOver else { return }
+              !autoPausedForBackground, !autoPausedForVoiceOver, !overlayStillUp else { return }
         autoStartedAt = Date()
         autoTimer = Timer.scheduledTimer(withTimeInterval: max(0, remaining), repeats: false) { [weak self] _ in
             MainActor.assumeIsolated {
@@ -506,6 +623,28 @@ final class IamPresenter: NSObject, IamDisplay, IamRenderListener, IamActionHost
                 self?.dismiss(.auto)
             }
         }
+    }
+
+    /// A Safari view opened over the message (true) or went away (false). While it is up the
+    /// auto-dismiss timer holds and VoiceOver may leave the message for it (item 82).
+    func overlayChanged(isUp: Bool) {
+        guard phase == .showing, overlayUp != isUp else { overlayUp = isUp; return }
+        overlayUp = isUp
+        container?.setAccessibilityModal(isUp ? false : (container?.blocksApp ?? false))
+        if isUp { pauseAutoDismiss() } else { resumeAutoDismiss() }
+    }
+
+    /// Also checked when the timer would resume: a Safari view that went without telling us
+    /// must not hold auto-dismiss forever.
+    private var overlayStillUp: Bool {
+        if overlayUp && container?.presentedViewController == nil { overlayUp = false }
+        return overlayUp
+    }
+
+    private func closeOverlay(animated: Bool) {
+        guard overlayUp || container?.presentedViewController != nil else { return }
+        overlayUp = false
+        container?.presentedViewController?.dismiss(animated: animated)
     }
 
     private func pauseAutoDismiss() {

@@ -210,32 +210,56 @@ final class IamSystemActionEffects: IamActionEffects {
 
     private let urlHandler: () -> ((InAppClickResult) -> Bool)?
     private let presenterWindow: () -> UIWindow?
+    /// Told when a Safari view opens above the message and when it goes (item 82).
+    private let overlayChanged: (Bool) -> Void
+    private var safariObserver: IamSafariObserver?
 
-    init(urlHandler: @escaping () -> ((InAppClickResult) -> Bool)?, presenterWindow: @escaping () -> UIWindow?) {
+    init(urlHandler: @escaping () -> ((InAppClickResult) -> Bool)?, presenterWindow: @escaping () -> UIWindow?,
+         overlayChanged: @escaping (Bool) -> Void = { _ in }) {
         self.urlHandler = urlHandler
         self.presenterWindow = presenterWindow
+        self.overlayChanged = overlayChanged
     }
 
     func handleUrl(_ result: InAppClickResult) -> Bool { urlHandler()?(result) ?? false }
 
-    func openInBrowser(_ url: URL) {
-        UIApplication.shared.open(url, options: [:]) { ok in
-            if !ok { AppPushService.log("IAM: no app could open \(url.scheme ?? "") url.", level: .warn) }
-        }
+    func openInBrowser(_ url: URL, done: @escaping @MainActor (Bool) -> Void) {
+        UIApplication.shared.open(url, options: [:]) { ok in MainActor.assumeIsolated { done(ok) } }
     }
 
     func openInApp(_ url: URL) -> Bool {
-        guard ["http", "https"].contains(url.scheme?.lowercased() ?? ""), let top = IamWindows.topViewController() else { return false }
+        guard ["http", "https"].contains(url.scheme?.lowercased() ?? "") else { return false }
+        // Above the message while it stays up (the SDK window is over the app); on the app's
+        // screen when the tap is closing it (item 73).
+        let messageWindow = presenterWindow()
+        var top = messageWindow?.rootViewController ?? IamWindows.topViewController()
+        while let presented = top?.presentedViewController, !presented.isBeingDismissed { top = presented }
+        guard let top else { return false }
         let safari = SFSafariViewController(url: url)
-        top.present(safari, animated: true)
+        if messageWindow != nil {
+            // Over a message that stays up: it holds auto-dismiss and lets VoiceOver in until
+            // Safari goes, whether by Done or by swiping the sheet away (item 82).
+            let observer = IamSafariObserver { [weak self] in
+                self?.safariObserver = nil
+                self?.overlayChanged(false)
+            }
+            safariObserver = observer
+            safari.delegate = observer
+            top.present(safari, animated: true)
+            safari.presentationController?.delegate = observer
+            // Only once it is really being presented: a refused present must not hold the timer.
+            if top.presentedViewController === safari { overlayChanged(true) }
+        } else {
+            top.present(safari, animated: true)
+        }
         return true
     }
 
-    func openDeepLink(_ url: URL) {
+    func openDeepLink(_ url: URL, done: @escaping @MainActor (Bool) -> Void) {
         let web = ["http", "https"].contains(url.scheme?.lowercased() ?? "")
         // Universal links only: an https deep link never falls back to the browser.
         UIApplication.shared.open(url, options: web ? [.universalLinksOnly: true] : [:]) { ok in
-            if !ok { AppPushService.log("IAM: the app has no screen for this deep link.", level: .warn) }
+            MainActor.assumeIsolated { done(ok) }
         }
     }
 
@@ -245,6 +269,27 @@ final class IamSystemActionEffects: IamActionEffects {
 
     func requestLocationPermission(_ precision: IamLocationPrecision) -> String? {
         IamLocationPrompt.shared.request()
+    }
+}
+
+/// Reports once that a Safari view opened over a message has gone (Done or swipe-down).
+@MainActor
+final class IamSafariObserver: NSObject, SFSafariViewControllerDelegate, UIAdaptivePresentationControllerDelegate {
+    private var onGone: (() -> Void)?
+    init(onGone: @escaping () -> Void) { self.onGone = onGone }
+
+    private func gone() {
+        let done = onGone
+        onGone = nil
+        done?()
+    }
+
+    nonisolated func safariViewControllerDidFinish(_ controller: SFSafariViewController) {
+        MainActor.assumeIsolated { gone() }
+    }
+
+    nonisolated func presentationControllerDidDismiss(_ presentationController: UIPresentationController) {
+        MainActor.assumeIsolated { gone() }
     }
 }
 
