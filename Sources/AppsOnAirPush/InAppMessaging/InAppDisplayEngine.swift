@@ -11,7 +11,8 @@ typealias IamScheduler = @MainActor (_ delayMs: Int, _ task: @escaping @MainActo
 @MainActor
 func iamMainScheduler(_ delayMs: Int, _ task: @escaping @MainActor () -> Void) -> IamCancellable {
     let item = DispatchWorkItem { MainActor.assumeIsolated { task() } }
-    DispatchQueue.main.asyncAfter(deadline: .now() + .milliseconds(max(0, delayMs)), execute: item)
+    // Clamped: a far-off time from a file must not overflow DispatchTime (item 69).
+    DispatchQueue.main.asyncAfter(deadline: .now() + .milliseconds(min(max(0, delayMs), IamDisplayEngine.maxTimerMs)), execute: item)
     return IamCancellable { item.cancel() }
 }
 

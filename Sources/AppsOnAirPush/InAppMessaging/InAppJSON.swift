@@ -117,6 +117,27 @@ enum IamJSON: Sendable, Equatable {
 
 // MARK: - Scalars shared by triggers, segments and CUSTOM action data
 
+/// Number conversions that can't trap on values from a file (item 69): `Int(Double)` crashes
+/// out of range, and `Int` multiplication crashes on overflow. These clamp, as Kotlin saturates.
+enum IamNum {
+    static let maxSafe = 9_007_199_254_740_991
+
+    /// Nil for NaN / infinity; otherwise truncated and clamped to ±2⁵³−1.
+    static func int(_ d: Double) -> Int? {
+        guard d.isFinite else { return nil }
+        return Int(max(-Double(maxSafe), min(Double(maxSafe), d)))
+    }
+
+    /// `seconds × 1000`, saturating.
+    static func ms(seconds: Int) -> Int {
+        let (v, overflow) = seconds.multipliedReportingOverflow(by: 1000)
+        return overflow ? (seconds < 0 ? Int.min : Int.max) : v
+    }
+
+    /// `seconds × 1000` for fractional seconds, clamped.
+    static func ms(seconds: Double) -> Int { int(seconds * 1000) ?? (seconds < 0 ? -maxSafe : maxSafe) }
+}
+
 /// A text, number or boolean value: what a console rule or an app trigger holds.
 enum IamScalar: Sendable, Equatable, Hashable {
     case string(String)

@@ -478,7 +478,7 @@ enum IamDeliveryParser {
             guard let t = parseTime(raw) else { problems.append("\(id): end_at \(raw.jsonString) is not a time"); return nil }
             d.endAtMs = t
         }
-        d.priority = json["priority"]?.number.map { Int($0) } ?? 0
+        d.priority = json["priority"]?.number.flatMap(IamNum.int) ?? 0
         return d
     }
 
@@ -495,12 +495,12 @@ enum IamDeliveryParser {
             problems.append("\(id): unknown redisplay mode \(raw["mode"]?.jsonString ?? "null")")
             return nil
         }
-        let limit = obj["limit"]?.number.map { Int($0) } ?? 1
+        let limit = obj["limit"]?.number.flatMap(IamNum.int) ?? 1
         if mode == .limited && !(1...100).contains(limit) {
             problems.append("\(id): redisplay limit \(limit) outside 1–100")
             return nil
         }
-        let delay = max(0, obj["delay_seconds"]?.number.map { Int($0) } ?? 0)
+        let delay = max(0, obj["delay_seconds"]?.number.flatMap(IamNum.int) ?? 0)
         return IamRedisplay(mode: mode, limit: mode == .limited ? limit : 1, delaySeconds: delay)
     }
 
@@ -583,7 +583,7 @@ enum IamDeliveryParser {
 
     /// ISO-8601 UTC with or without fractional seconds, or epoch milliseconds.
     static func parseTime(_ raw: IamJSON) -> Int? {
-        if let n = raw.number { return n > 0 ? Int(n) : nil }
+        if let n = raw.number { return n > 0 ? IamNum.int(n) : nil }
         guard let text = raw.string?.trimmingCharacters(in: .whitespaces), !text.isEmpty else { return nil }
         let withFraction = ISO8601DateFormatter()
         withFraction.formatOptions = [.withInternetDateTime, .withFractionalSeconds]

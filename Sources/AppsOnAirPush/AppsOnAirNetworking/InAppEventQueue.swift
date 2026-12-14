@@ -68,7 +68,7 @@ enum IamApi {
         var retryAfter: Int?
         if code == 429, let header = http?.value(forHTTPHeaderField: "Retry-After") {
             if let seconds = Double(header.trimmingCharacters(in: .whitespaces)) {
-                retryAfter = Int(seconds * 1000)
+                retryAfter = IamNum.ms(seconds: max(0, seconds))
             } else if let date = IamCdnFetcher.parseHttpDate(header) {
                 retryAfter = max(0, date - iamWallClockMs())
             }

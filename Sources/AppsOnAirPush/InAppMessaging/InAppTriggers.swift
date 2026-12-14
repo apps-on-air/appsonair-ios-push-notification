@@ -146,7 +146,7 @@ enum IamTriggerEvaluator {
             elapsed = since
         case .custom: return nil
         }
-        let thresholdMs = Int(seconds * 1000)
+        let thresholdMs = IamNum.ms(seconds: seconds)
         // GREATER needs strictly more: one millisecond past the tolerance line.
         let extra = c.op == .greater ? 1 : 0
         return max(0, thresholdMs - timerToleranceMs - elapsed + extra)

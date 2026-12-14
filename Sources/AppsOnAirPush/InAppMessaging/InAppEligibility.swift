@@ -74,7 +74,7 @@ final class IamDisplayState {
     /// Whether redisplay allows another display now (§4.4).
     func allows(_ id: String, _ redisplay: IamRedisplay, nowMs: Int) -> Bool {
         guard let e = entries[id] else { return true }
-        let gapPassed = nowMs - e.lastShownMs >= redisplay.delaySeconds * 1000
+        let gapPassed = nowMs.subtractingReportingOverflow(e.lastShownMs).partialValue >= IamNum.ms(seconds: redisplay.delaySeconds)
         switch redisplay.mode {
         case .once: return false
         case .everyTime: return gapPassed
