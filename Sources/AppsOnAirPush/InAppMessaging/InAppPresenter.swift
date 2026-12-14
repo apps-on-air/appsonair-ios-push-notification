@@ -78,7 +78,7 @@ final class IamContainerViewController: UIViewController {
     static let reducedMotionMs = 150
     static let resizeMs = 150
     static let modalStartScale: CGFloat = 0.92
-    static let defaultDim = UIColor.black.withAlphaComponent(CGFloat(0x99) / 255)
+    static let defaultDim = UIColor.black.withAlphaComponent(CGFloat(0x80) / 255)
 
     weak var delegate: IamContainerDelegate?
     let message: IamMessage
