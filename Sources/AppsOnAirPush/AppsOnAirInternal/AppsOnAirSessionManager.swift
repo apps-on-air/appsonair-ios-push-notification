@@ -212,9 +212,10 @@ final class AppsOnAirSessionManager {
             "SessionManager: foregrounded after \(Int(elapsed))s — starting a new session.",
             level: .debug
         )
-        // The new session starts now, not when the server answers (item 34).
-        IamRuntime.shared.onForeground()
+        // The new session starts now, not when the server answers (item 34), and before the
+        // foreground is handled, so nothing is evaluated with the old session's time (item 71).
         IamRuntime.shared.onSessionStarted()
+        IamRuntime.shared.onForeground()
 
         AppsOnAirNetworkMonitor.runWhenConnected {
             let tagEditsAtStart = AppPushService.shared.tagEdits

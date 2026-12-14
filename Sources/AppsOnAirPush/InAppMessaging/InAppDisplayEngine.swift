@@ -154,7 +154,9 @@ final class IamDisplayEngine {
     private var messages: [IamMessage] = []
     private var queue = IamDisplayQueue()
 
-    private var showing: (message: IamMessage, display: IamDisplay)?
+    /// The message on screen. The relay is held here: displays keep their listener weakly or
+    /// strongly, and either way the engine must hear the message's end (item 68).
+    private var showing: (message: IamMessage, display: IamDisplay, relay: Relay)?
     private var lastDismissAt: Int?
 
     /// The public `paused` switch: dismisses with PAUSED and holds the queue (item 64).
@@ -311,16 +313,18 @@ final class IamDisplayEngine {
                 recheck = min(recheck ?? .max, r)
             }
         }
-        if anyEligible { warmUp() }
         if queued > 0 { debug("\(queued) message(s) queued (\(reason)): \(queue.ids())") }
         if let delay = recheck {
-            triggerTimer = schedule(delay) { [weak self] in
+            triggerTimer = schedule(min(delay, Self.maxTimerMs)) { [weak self] in
                 self?.triggerTimer = nil
                 self?.evaluate("timer")
             }
         }
         armStartTimer(clock)
         pump()
+        // Warm a WebView only when nothing is showing or about to: a message that shows makes
+        // its own (item 74).
+        if anyEligible && showing == nil && queue.isEmpty { warmUp() }
     }
 
     /// Re-trigger rule (§8.5): after showing in this process, only a changed trigger key brings it back.
@@ -428,15 +432,23 @@ final class IamDisplayEngine {
         let message = entry.message
         let relay = Relay(engine: self, entry: entry)
         let display = displayFactory(message, relay, { [weak self] in !(self?.queue.isEmpty ?? true) })
-        showing = (message, display)
+        showing = (message, display, relay)
         debug("showing \(message.id).")
-        display.show()
+        // False without a dismiss reported: the scene went away since `canPresent()`. That is
+        // not a render failure, so it waits for a window like the check above (item 85).
+        if !display.show(), showing?.relay === relay {
+            showing = nil
+            queue.putBack(entry)
+            waitForWindow(entry)
+        }
     }
 
     /// IAM off or consent withdrawn: dismiss with SYSTEM, clear the queue, cancel timers (item 40).
     private func stopAll(_ reason: InAppDismissReason, why: String) {
         if !queue.isEmpty || showing != nil { debug("queue cleared — \(why).") }
-        queue.clear()
+        // A test preview ignores the IAM switch and consent like the one on screen does: it sends
+        // nothing and counts nothing.
+        queue.retain { $0.message.isPreview }
         cancelTimers()
         windowWait?.cancel(); windowWait = nil
         pumpTimer?.cancel(); pumpTimer = nil

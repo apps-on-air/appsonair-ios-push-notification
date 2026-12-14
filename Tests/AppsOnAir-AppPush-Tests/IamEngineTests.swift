@@ -19,9 +19,11 @@ final class FakeDisplay: IamDisplay {
     let listener: IamPresenterListener
     var dismissedWith: InAppDismissReason?
     var shown = false
+    /// False: the scene went away since `canPresent()`; nothing is reported (item 85).
+    var showSucceeds = true
     init(_ message: IamMessage, _ listener: IamPresenterListener) { self.message = message; self.listener = listener }
 
-    func show() -> Bool { shown = true; return true }
+    func show() -> Bool { shown = showSucceeds; return showSucceeds }
     func dismiss(_ reason: InAppDismissReason) {
         dismissedWith = reason
         listener.onWillDismiss(message, reason: reason)
@@ -42,6 +44,18 @@ final class FakeDisplay: IamDisplay {
         listener.onError(message, code: .iamRenderFailed, detail: "test")
         listener.onDismissed(message, reason: .system, wasDisplayed: false)
     }
+}
+
+/// Holds its listener weakly, as the real presenter once did: the engine itself must keep the
+/// relay alive (item 68).
+@MainActor
+final class WeakDisplay: IamDisplay {
+    let message: IamMessage
+    weak var listener: IamPresenterListener?
+    init(_ message: IamMessage, _ listener: IamPresenterListener) { self.message = message; self.listener = listener }
+    func show() -> Bool { true }
+    func dismiss(_ reason: InAppDismissReason) { listener?.onDismissed(message, reason: reason, wasDisplayed: true) }
+    func appear() { if listener?.onWillDisplay(message) == true { listener?.onDisplayed(message, timeToVisibleMs: 1) } }
 }
 
 @MainActor
@@ -90,6 +104,7 @@ final class IamDisplayEngineTests: XCTestCase {
     var displays: [FakeDisplay] = []
     var events: RecordingEvents!
     var window = true
+    var showFails = false
     var engine: IamDisplayEngine!
 
     override func setUp() async throws {
@@ -100,10 +115,12 @@ final class IamDisplayEngineTests: XCTestCase {
         events = RecordingEvents()
         displays = []
         window = true
+        showFails = false
         engine = IamDisplayEngine(
             triggers: triggers, state: state, eligibility: eligibility,
             displayFactory: { [unowned self] m, l, _ in
                 let d = FakeDisplay(m, l)
+                d.showSucceeds = !self.showFails
                 self.displays.append(d)
                 return d
             },
@@ -234,6 +251,24 @@ final class IamDisplayEngineTests: XCTestCase {
         XCTAssertEqual(engine.showingId, "a")
     }
 
+    func testSceneGoneAtShow_waitsForAWindow_isNotARenderFailure() {
+        // item 85: twice in a row used to skip the message for the session.
+        showFails = true
+        load([IamFixtures.message(id: "a")])
+        engine.onSessionStarted()
+        XCTAssertNil(engine.showingId)
+        XCTAssertEqual(engine.queuedIds, ["a"], "put back, not dropped")
+        engine.onWindowAvailable()
+        engine.onWindowAvailable()
+        XCTAssertEqual(engine.queuedIds, ["a"], "still waiting, never skipped")
+        XCTAssertFalse(events.log.contains { $0.hasPrefix("dismissed:") }, "no dismiss for a display that never started")
+        showFails = false
+        engine.onWindowAvailable()
+        XCTAssertEqual(engine.showingId, "a")
+        current!.appear()
+        XCTAssertEqual(state["a"]?.count, 1)
+    }
+
     func testRenderFailureRequeuesOnceThenSkipsForSession() {
         // item 42
         load([IamFixtures.message(id: "a")])
@@ -274,6 +309,21 @@ final class IamDisplayEngineTests: XCTestCase {
         XCTAssertEqual(displays.count, 1)
     }
 
+    func testQueuedPreviewSurvivesIamOff() {
+        // Found running the Example app: every snapshot with IAM off cleared a queued preview.
+        window = false
+        engine.onSnapshot(IamFixtures.snapshot(nowMs: clock.now), parsed: [])
+        engine.onSessionStarted()
+        engine.showPreview(IamFixtures.message(id: "p"))
+        var off = IamFixtures.snapshot(nowMs: clock.now)
+        off.config.isIAMEnabled = false
+        engine.onSnapshot(off, parsed: [])
+        XCTAssertEqual(engine.queuedIds, ["p"])
+        window = true
+        engine.onWindowAvailable()
+        XCTAssertEqual(engine.showingId, "p")
+    }
+
     func testPauseDismissesWithPausedButPreviewStillShows() {
         // item 64
         load([IamFixtures.message(id: "a")])
@@ -298,6 +348,47 @@ final class IamDisplayEngineTests: XCTestCase {
         XCTAssertNil(engine.showingId)
         engine.onForeground()
         XCTAssertEqual(engine.showingId, "b")
+    }
+
+    func testEngineKeepsRelayAlive_evenWithWeakDisplay() {
+        // item 68: only the first message of a run used to show, and nothing was counted.
+        var weakDisplays: [WeakDisplay] = []
+        engine = IamDisplayEngine(
+            triggers: triggers, state: state, eligibility: eligibility,
+            displayFactory: { m, l, _ in let d = WeakDisplay(m, l); weakDisplays.append(d); return d },
+            canPresent: { true }, schedule: clock.schedule,
+            uptime: { [unowned self] in self.clock.now }, wallClock: { [unowned self] in self.clock.now })
+        engine.events = events
+        engine.onSnapshot(IamFixtures.snapshot(nowMs: clock.now),
+                          parsed: [IamFixtures.message(id: "a", extra: #""priority":2"#), IamFixtures.message(id: "b")])
+        engine.onSessionStarted()
+        XCTAssertEqual(engine.showingId, "a")
+        weakDisplays[0].appear()
+        XCTAssertEqual(state["a"]?.count, 1, "counted")
+        XCTAssertTrue(events.log.contains("did:a"))
+        weakDisplays[0].dismiss(.closeButton)
+        XCTAssertNil(engine.showingId, "the engine heard the end")
+        clock.advance(500)
+        XCTAssertEqual(engine.showingId, "b")
+    }
+
+    func testWarmUpOnlyWhenNothingIsAboutToShow() {
+        // item 74
+        var warmUps = 0
+        engine = IamDisplayEngine(
+            triggers: triggers, state: state, eligibility: eligibility,
+            displayFactory: { [unowned self] m, l, _ in let d = FakeDisplay(m, l); self.displays.append(d); return d },
+            canPresent: { true }, schedule: clock.schedule,
+            uptime: { [unowned self] in self.clock.now }, wallClock: { [unowned self] in self.clock.now },
+            warmUp: { warmUps += 1 })
+        triggers.onChange = { [weak engine] keys in engine?.onTriggersChanged(keys) }
+        engine.onSnapshot(IamFixtures.snapshot(nowMs: clock.now),
+                          parsed: [IamFixtures.message(id: "t", extra: #""triggers":[[{"kind":"CUSTOM","property":"k","operator":"EXISTS"}]]"#)])
+        engine.onSessionStarted()
+        XCTAssertEqual(warmUps, 1, "eligible, waiting for its trigger")
+        triggers.add("k", 1)
+        XCTAssertEqual(engine.showingId, "t")
+        XCTAssertEqual(warmUps, 1, "not while a message shows")
     }
 
     func testStartAtTimerRunsStartCheck() {

@@ -628,8 +628,8 @@ final class IamRuntime {
 @MainActor
 private final class IamNullDisplay: IamDisplay {
     let message: IamMessage
-    weak var listener: IamPresenterListener?
+    let listener: IamPresenterListener
     init(message: IamMessage, listener: IamPresenterListener) { self.message = message; self.listener = listener }
-    func show() -> Bool { listener?.onDismissed(message, reason: .system, wasDisplayed: false); return false }
+    func show() -> Bool { listener.onDismissed(message, reason: .system, wasDisplayed: false); return false }
     func dismiss(_ reason: InAppDismissReason) {}
 }
