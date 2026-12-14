@@ -20,8 +20,10 @@ final class IamWebView: NSObject {
 
     let view: WKWebView
     private var session: IamRenderSession?
-    /// Main-frame loads the SDK started and has not seen yet.
-    private var allowedLoads = 0
+    /// The one main-frame load the SDK started and has not seen yet: its URL. A newer load
+    /// replaces it, so a superseded load can't leave a spare permission (item 79).
+    private var expectedLoad: URL?
+    static let blankURL = URL(string: "about:blank")!
     private(set) var isDestroyed = false
 
     override init() {
@@ -53,7 +55,7 @@ final class IamWebView: NSObject {
     func load(_ preparedHtml: String, session: IamRenderSession) {
         guard !isDestroyed else { return }
         self.session = session
-        allowedLoads += 1
+        expectedLoad = IamHtmlDocument.baseURL
         session.start()
         view.loadHTMLString(preparedHtml, baseURL: IamHtmlDocument.baseURL)
     }
@@ -74,7 +76,7 @@ final class IamWebView: NSObject {
         session = nil
         view.removeFromSuperview()
         view.stopLoading()
-        allowedLoads += 1
+        expectedLoad = Self.blankURL
         view.loadHTMLString("", baseURL: nil)
     }
 
@@ -102,8 +104,9 @@ extension IamWebView: WKNavigationDelegate {
     func webView(_ webView: WKWebView, decidePolicyFor navigationAction: WKNavigationAction,
                  decisionHandler: @escaping @MainActor (WKNavigationActionPolicy) -> Void) {
         let mainFrame = navigationAction.targetFrame?.isMainFrame ?? false
-        if mainFrame && navigationAction.navigationType == .other && allowedLoads > 0 {
-            allowedLoads -= 1
+        if mainFrame, navigationAction.navigationType == .other, let expected = expectedLoad,
+           let url = navigationAction.request.url, Self.sameDocument(url, expected) {
+            expectedLoad = nil
             decisionHandler(.allow)
             return
         }
@@ -124,6 +127,13 @@ extension IamWebView: WKNavigationDelegate {
         // A cancelled navigation is our own policy decision, not a load failure.
         if (error as NSError).code == NSURLErrorCancelled || (error as NSError).code == 102 { return }
         session?.fail(.loadError, detail: "main document: \(error.localizedDescription)")
+    }
+
+    /// Scheme, host and path equal (`about:blank` has neither host nor path).
+    static func sameDocument(_ a: URL, _ b: URL) -> Bool {
+        a.scheme?.lowercased() == b.scheme?.lowercased() && a.host?.lowercased() == b.host?.lowercased()
+            && (a.path.isEmpty ? "/" : a.path) == (b.path.isEmpty ? "/" : b.path) && a.query == nil
+            && (a.scheme != "about" || a.absoluteString == b.absoluteString)
     }
 
     func webViewWebContentProcessDidTerminate(_ webView: WKWebView) {
@@ -156,36 +166,51 @@ private final class IamWeakScriptHandler: NSObject, WKScriptMessageHandler {
 
     func userContentController(_ userContentController: WKUserContentController, didReceive message: WKScriptMessage) {
         MainActor.assumeIsolated {
-            // Only the main frame of our own document may talk to the SDK.
-            guard message.frameInfo.isMainFrame else { return }
+            // Only the main frame of our own document may talk to the SDK (item 79).
+            let origin = message.frameInfo.securityOrigin
+            guard message.frameInfo.isMainFrame, origin.protocol == "https",
+                  origin.host == IamHtmlDocument.baseURL.host else { return }
             target?.received(message.body)
         }
     }
 }
 
-// MARK: - Pool (item 67)
+// MARK: - Pool (items 67, 74)
 
-/// One warm WebView (master §8.6): created after the first frame once a message is eligible,
-/// so the first message doesn't pay for WebKit start-up, and kept between messages while more
-/// are queued. Released on memory warnings.
+/// At most one idle WebView (master §8.6), so the first message doesn't pay for WebKit start-up:
+///
+/// - Warmed after the current frame, when a message is eligible but none is showing or about to
+///   (a message that shows creates its own), and never while one is in use.
+/// - Kept after a message while more are queued.
+/// - Dropped after 5 min idle, when the app goes to the background, and on memory warnings.
 @MainActor
 final class IamWebViewPool {
 
     static let shared = IamWebViewPool()
+    static let idleTimeoutMs = 5 * 60 * 1000
 
     private var warm: IamWebView?
+    private var inUse = 0
     private var warmUpScheduled = false
-    private var observer: NSObjectProtocol?
+    private var idleTimer: IamCancellable?
+    private var observers: [NSObjectProtocol] = []
+    var schedule: IamScheduler = iamMainScheduler
 
     private init() {
-        observer = NotificationCenter.default.addObserver(
-            forName: UIApplication.didReceiveMemoryWarningNotification, object: nil, queue: .main
-        ) { _ in
-            MainActor.assumeIsolated { IamWebViewPool.shared.trim() }
+        let center = NotificationCenter.default
+        for name in [UIApplication.didReceiveMemoryWarningNotification, UIApplication.didEnterBackgroundNotification] {
+            observers.append(center.addObserver(forName: name, object: nil, queue: .main) { note in
+                let reason = note.name == UIApplication.didEnterBackgroundNotification ? "app in background" : "memory warning"
+                MainActor.assumeIsolated { IamWebViewPool.shared.trim(reason) }
+            })
         }
     }
 
+    var hasIdle: Bool { warm != nil }
+
     func acquire() -> IamWebView {
+        inUse += 1
+        idleTimer?.cancel(); idleTimer = nil
         if let w = warm, !w.isDestroyed {
             warm = nil
             return w
@@ -196,29 +221,44 @@ final class IamWebViewPool {
 
     /// Keeps `view` for the next message when `keep`, else drops it.
     func release(_ view: IamWebView, keep: Bool) {
+        inUse = max(0, inUse - 1)
         guard keep, !view.isDestroyed, warm == nil else {
             view.destroy()
             return
         }
         view.reset()
-        warm = view
+        park(view)
     }
 
-    /// Creates the warm WebView on the next run-loop turn (never during app start-up itself).
+    /// Creates the idle WebView after the current frame, if still nothing uses one.
     func warmUp() {
-        guard warm == nil, !warmUpScheduled else { return }
+        guard warm == nil, inUse == 0, !warmUpScheduled else { return }
         warmUpScheduled = true
         DispatchQueue.main.async {
             MainActor.assumeIsolated {
                 let pool = IamWebViewPool.shared
                 pool.warmUpScheduled = false
-                if pool.warm == nil { pool.warm = IamWebView() }
+                guard pool.warm == nil, pool.inUse == 0, UIApplication.shared.applicationState != .background else { return }
+                AppPushService.log("IAM: WebView warmed up.", level: .debug)
+                pool.park(IamWebView())
             }
         }
     }
 
-    func trim() {
-        warm?.destroy()
+    private func park(_ view: IamWebView) {
+        warm = view
+        idleTimer?.cancel()
+        idleTimer = schedule(Self.idleTimeoutMs) { [weak self] in
+            self?.idleTimer = nil
+            self?.trim("idle for 5 min")
+        }
+    }
+
+    func trim(_ reason: String = "trim") {
+        idleTimer?.cancel(); idleTimer = nil
+        guard let w = warm else { return }
+        AppPushService.log("IAM: idle WebView dropped (\(reason)).", level: .debug)
+        w.destroy()
         warm = nil
     }
 }
@@ -286,7 +326,7 @@ final class IamHtmlRenderer: IamRenderListener {
     func onCloseRequested() { listener?.onCloseRequested() }
     func onRenderFailed(_ failure: IamRenderFailure, detail: String) {
         // Never reused after a failure: its page or process may be in any state.
-        webView?.destroy()
+        if let w = webView { pool.release(w, keep: false) }
         webView = nil
         session = nil
         listener?.onRenderFailed(failure, detail: detail)

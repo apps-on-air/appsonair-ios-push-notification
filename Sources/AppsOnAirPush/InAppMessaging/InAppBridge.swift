@@ -221,9 +221,16 @@ enum IamBridgeScript {
       nativeBridge.postMessage(JSON.stringify({ v: 1, id: 'j-' + (++seq), type: type, ts: Date.now(), payload: payload || {} }));
     } catch (e) {}
   }
+  // Content height, not scrollHeight: the WebView is laid out at the card's maximum size, and
+  // scrollHeight is never smaller than the viewport, so the card would never shrink to fit.
   function docHeight() {
-    var d = document.documentElement, b = document.body;
-    return Math.ceil(Math.max(d ? d.scrollHeight : 0, b ? b.scrollHeight : 0, d ? d.getBoundingClientRect().height : 0));
+    var d = document.documentElement, b = document.body, h = d ? d.getBoundingClientRect().height : 0;
+    if (b) {
+      var cs = window.getComputedStyle ? getComputedStyle(b) : null;
+      var margins = cs ? (parseFloat(cs.marginTop) || 0) + (parseFloat(cs.marginBottom) || 0) : 0;
+      h = Math.max(h, b.getBoundingClientRect().height + margins);
+    }
+    return Math.ceil(h);
   }
   function emit(type, payload) {
     var list = handlers[type];
@@ -345,6 +352,8 @@ enum IamHtmlDocument {
         "default-src 'none'; img-src https: data:; style-src 'unsafe-inline' https:; font-src https: data:; " +
         "script-src 'unsafe-inline'; media-src https:; connect-src 'none'; frame-src 'none'; form-action 'none'"
 
+    static let viewport = "width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no, viewport-fit=cover"
+
     /// The page's origin: a reserved `.invalid` host that can never resolve or be shared.
     static let baseURL = URL(string: "https://iam.appsonair.invalid/")!
 
@@ -355,7 +364,10 @@ enum IamHtmlDocument {
 
     static func prepare(_ html: String, bootstrap: String, theme: String) -> String {
         let safeTheme = theme == "dark" ? "dark" : "light"
-        let injected = "<meta http-equiv=\"Content-Security-Policy\" content=\"\(csp)\">" +
+        // The viewport first: without one WKWebView lays the page out 980 px wide. A page's own
+        // viewport tag comes later and wins.
+        let injected = "<meta name=\"viewport\" content=\"\(viewport)\">" +
+            "<meta http-equiv=\"Content-Security-Policy\" content=\"\(csp)\">" +
             "<meta name=\"color-scheme\" content=\"light dark\">" +
             "<script>\(bootstrap)</script>"
         let ns = html as NSString

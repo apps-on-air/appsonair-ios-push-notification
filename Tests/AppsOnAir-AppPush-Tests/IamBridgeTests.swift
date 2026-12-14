@@ -49,6 +49,16 @@ final class IamBridgeProtocolTests: XCTestCase {
 
 final class IamHtmlDocumentTests: XCTestCase {
 
+    @MainActor
+    func testOnlyTheExpectedDocumentNavigates() {
+        // item 79
+        XCTAssertTrue(IamWebView.sameDocument(URL(string: "https://iam.appsonair.invalid/")!, IamHtmlDocument.baseURL))
+        XCTAssertFalse(IamWebView.sameDocument(URL(string: "https://iam.appsonair.invalid/x")!, IamHtmlDocument.baseURL))
+        XCTAssertFalse(IamWebView.sameDocument(URL(string: "https://evil.test/")!, IamHtmlDocument.baseURL))
+        XCTAssertTrue(IamWebView.sameDocument(URL(string: "about:blank")!, IamWebView.blankURL))
+        XCTAssertFalse(IamWebView.sameDocument(URL(string: "about:srcdoc")!, IamWebView.blankURL))
+    }
+
     func testCspAndBootstrapFirstInHead() {
         let doc = IamHtmlDocument.prepare("<!doctype html><html lang=\"en\" data-aoa-theme=\"x\"><head><script>page()</script></head><body></body></html>",
                                           bootstrap: "BOOT", theme: "dark")
@@ -65,7 +75,8 @@ final class IamHtmlDocumentTests: XCTestCase {
 
     func testFragmentWrapped() {
         let doc = IamHtmlDocument.prepare("<div>hi</div>", bootstrap: "B", theme: "light")
-        XCTAssertTrue(doc.hasPrefix("<!doctype html><html data-aoa-theme=\"light\"><head><meta http-equiv=\"Content-Security-Policy\""))
+        XCTAssertTrue(doc.hasPrefix("<!doctype html><html data-aoa-theme=\"light\"><head><meta name=\"viewport\""))
+        XCTAssertTrue(doc.contains("width=device-width"))
         XCTAssertTrue(doc.contains("<body><div>hi</div></body>"))
         XCTAssertEqual(IamHtmlDocument.baseURL.host, "iam.appsonair.invalid")
     }
