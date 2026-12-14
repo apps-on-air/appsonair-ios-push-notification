@@ -14,9 +14,9 @@ import Foundation
 
 final class InAppEligibility {
 
-    /// SDK-side bridge version. Must match the value sent in X-Iam-Bridge-Version header.
-    // TODO: I9 — Read from a shared constant once the registration header is wired.
-    private static let sdkBridgeVersion: Int = 1
+    /// SDK-side IAM JS bridge version. Sent as `X-Iam-Bridge-Version` on every
+    /// /v1/subscriptions POST so the backend knows which bridge features the SDK supports.
+    static let sdkBridgeVersion: Int = 1
 
     private let defaults = UserDefaults.standard
 

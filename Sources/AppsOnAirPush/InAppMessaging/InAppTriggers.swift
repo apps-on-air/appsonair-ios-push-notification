@@ -34,9 +34,6 @@ final class InAppTriggers {
     func fireAppOpen() {
         appOpenFired = true
         sessionStartedAt = Date()
-        // TODO: I9 — When session total time tracking is added, snapshot the session start
-        //   here and in InAppController.start() so SESSION_TIME can measure elapsed seconds.
-        //   Also update InAppEligibility.evaluate() to include sessionElapsed in session_total_time.
     }
 
     func addTrigger(name: String, value: String) { fired[name] = value }

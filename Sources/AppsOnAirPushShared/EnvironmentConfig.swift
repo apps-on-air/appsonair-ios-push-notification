@@ -34,4 +34,8 @@ public struct EnvironmentConfig {
     //   iamMessageBase + "<messageId>/page-view"
     //   iamMessageBase + "<messageId>/dismiss"
     public static let iamMessageBase = serverBaseURL + "v1/in-app-messages/"
+
+    /// GET target for IAM preview on test devices. Append the previewId:
+    ///   iamPreviewBase + "<previewId>"  →  …/v1/in-app-messages/previews/<id>
+    public static let iamPreviewBase = serverBaseURL + "v1/in-app-messages/previews/"
 }

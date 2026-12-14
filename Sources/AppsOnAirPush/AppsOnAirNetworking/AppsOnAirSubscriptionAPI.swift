@@ -137,14 +137,15 @@ enum AppsOnAirSubscriptionAPI {
         var request = URLRequest(url: url)
         request.httpMethod = "POST"
         request.timeoutInterval = 20
-        request.setValue("application/json",             forHTTPHeaderField: "Content-Type")
-        request.setValue(AppPushService.shared._appId,    forHTTPHeaderField: "X-App-Id")
-        request.setValue(AppsOnAirDeviceInfo.sdkVersion, forHTTPHeaderField: "X-SDK-Version")
-        request.setValue("ios",                          forHTTPHeaderField: "X-Platform")
+        request.setValue("application/json",                              forHTTPHeaderField: "Content-Type")
+        request.setValue(AppPushService.shared._appId,                    forHTTPHeaderField: "X-App-Id")
+        request.setValue(AppsOnAirDeviceInfo.sdkVersion,                  forHTTPHeaderField: "X-SDK-Version")
+        request.setValue("ios",                                           forHTTPHeaderField: "X-Platform")
+        request.setValue("\(InAppEligibility.sdkBridgeVersion)",          forHTTPHeaderField: "X-Iam-Bridge-Version")
         request.httpBody = httpBody
 
         print("[AppsOnAirSubscriptionAPI] → POST \(url.absoluteString)")
-        print("[AppsOnAirSubscriptionAPI]   X-App-Id=\(AppPushService.shared._appId) X-SDK-Version=\(AppsOnAirDeviceInfo.sdkVersion) X-Platform=ios")
+        print("[AppsOnAirSubscriptionAPI]   X-App-Id=\(AppPushService.shared._appId) X-SDK-Version=\(AppsOnAirDeviceInfo.sdkVersion) X-Platform=ios X-Iam-Bridge-Version=\(InAppEligibility.sdkBridgeVersion)")
         print("[AppsOnAirSubscriptionAPI]   body=\(String(data: httpBody, encoding: .utf8) ?? "<non-utf8>")")
 
         URLSession.shared.dataTask(with: request) { data, response, error in

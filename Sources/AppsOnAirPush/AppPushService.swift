@@ -506,9 +506,17 @@ public final class AppPushService: NSObject {
 
                         // Registering already counts as a session start (Session Tracking
                         // API contract) — adopt the sessionId returned alongside it.
-                        if let sessionId = json["sessionId"] as? String, !sessionId.isEmpty {
+                        let sessionId = json["sessionId"] as? String
+                        if let sessionId, !sessionId.isEmpty {
                             AppsOnAirSessionManager.shared.adopt(sessionId: sessionId)
                         }
+
+                        // Forward identifiers to IAM so analytics events are stamped
+                        // with the correct subscriptionId and sessionId from the first display.
+                        InAppController.shared.onIdentifiersUpdated(
+                            subscriptionId: sid,
+                            sessionId: sessionId
+                        )
 
                         // Parse and forward IAM configuration fields returned alongside
                         // the subscription response (isIAMEnabled, cdnDomains, tags, etc.).

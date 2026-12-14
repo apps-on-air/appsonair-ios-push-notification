@@ -224,6 +224,48 @@ final class InAppController: @unchecked Sendable {
         }
     }
 
+    // MARK: - Preview (QA test devices)
+
+    /// Fetch and immediately display an IAM preview by ID.
+    /// Bypasses all eligibility and trigger rules — only available on test devices.
+    /// Called from AppPushService.InAppMessages.showPreview(previewId:).
+    @MainActor
+    func showPreview(previewId: String) {
+        guard !previewId.isEmpty else { return }
+
+        let urlString = EnvironmentConfig.iamPreviewBase + previewId
+        guard let url = URL(string: urlString) else {
+            AppPushService.log("IAM preview: invalid previewId '\(previewId)'", level: .warn)
+            return
+        }
+
+        var request = URLRequest(url: url, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 20)
+        request.httpMethod = "GET"
+        queue.sync { request.setValue(config?.appId ?? AppPushService.shared._appId, forHTTPHeaderField: "X-App-Id") }
+
+        AppPushService.log("IAM preview: fetching previewId=\(previewId)", level: .debug)
+
+        URLSession.shared.dataTask(with: request) { [weak self] data, response, error in
+            guard let self else { return }
+            if let error {
+                AppPushService.log("IAM preview: network error — \(error.localizedDescription)", level: .warn)
+                return
+            }
+            let status = (response as? HTTPURLResponse)?.statusCode ?? 0
+            guard (200...299).contains(status), let data else {
+                AppPushService.log("IAM preview: HTTP \(status) — no data", level: .warn)
+                return
+            }
+            guard let message = try? JSONDecoder().decode(InAppMessage.self, from: data) else {
+                AppPushService.log("IAM preview: failed to decode InAppMessage from response", level: .warn)
+                return
+            }
+            DispatchQueue.main.async { [weak self] in
+                self?.present(message: message)
+            }
+        }.resume()
+    }
+
     private func consentBlocked() -> Bool {
         UserDefaults.standard.bool(forKey: "com.appsonair.push.consentRequired") &&
         !UserDefaults.standard.bool(forKey: "com.appsonair.push.consentGiven")

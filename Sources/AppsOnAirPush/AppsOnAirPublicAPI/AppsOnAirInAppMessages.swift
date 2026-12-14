@@ -53,6 +53,18 @@ extension AppPushService {
         public static func setUrlHandler(_ handler: ((String) -> Bool)?) {
             InAppController.shared.urlHandler = handler
         }
+
+        // MARK: - Preview (QA test devices)
+
+        /// Fetch and display a specific IAM message by its preview ID.
+        /// Bypasses all eligibility and trigger rules — intended for QA testing
+        /// on test devices to verify a message's appearance before publishing.
+        ///
+        /// - Parameter previewId: The preview ID shown in the AppsOnAir dashboard.
+        @MainActor
+        public static func showPreview(previewId: String) {
+            InAppController.shared.showPreview(previewId: previewId)
+        }
     }
 }
 

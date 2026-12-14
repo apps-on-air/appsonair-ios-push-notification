@@ -33,6 +33,14 @@ public final class AOAInAppMessages: NSObject {
         AppPushService.InAppMessages.clearTriggers()
     }
 
+    // MARK: - Preview (QA test devices)
+
+    /// Fetch and display a specific IAM message by its preview ID.
+    /// Bypasses eligibility and trigger rules — for QA testing on test devices.
+    @objc @MainActor public static func showPreview(_ previewId: String) {
+        AppPushService.InAppMessages.showPreview(previewId: previewId)
+    }
+
     // MARK: - Listener
 
     /// Set an ObjC-compatible listener to receive IAM lifecycle events.
