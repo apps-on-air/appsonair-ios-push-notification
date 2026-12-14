@@ -221,8 +221,9 @@ struct IamConfigStore: Sendable {
         "com.appsonair.iam.isEnabled", "com.appsonair.iam.appId", "com.appsonair.iam.cdnDomains",
         "com.appsonair.iam.subscriptionTags", "com.appsonair.iam.sessionCount", "com.appsonair.iam.sessionTotalTime",
         "com.appsonair.iam.isTestDevice", "com.appsonair.iam.specificPeopleMessageIds",
-        "com.appsonair.iam.segmentsFileMeta", "com.appsonair.iam.messagesFileMeta", "com.appsonair.iam.displayCounts",
-        "com.appsonair.iam.lastShownAt", "com.appsonair.iam.dismissedMessages", "com.appsonair.iam.pendingEvents",
+        "com.appsonair.iam.segmentsFileMeta", "com.appsonair.iam.messagesFileMeta",
+        // displayCounts / lastShownAt are removed by IamDisplayState once state.json holds them.
+        "com.appsonair.iam.dismissedMessages", "com.appsonair.iam.pendingEvents",
         "com.appsonair.iam.activeDisplayIds",
     ]
 

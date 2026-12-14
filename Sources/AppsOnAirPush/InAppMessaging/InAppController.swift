@@ -49,9 +49,12 @@ final class IamController {
 
     private var running = Set<Kind>()
     private var rerun = Set<Kind>()
+    /// Bumped by start and reset: a late startup load never lands on a newer run.
+    private var startGeneration = 0
+    /// Bumped by every language change: a saved messages file read for an older language is dropped.
+    private var messagesGeneration = 0
     private var retriesThisSession = 0
     private var retryGeneration = 0
-    private var foregroundsSeen = 0
 
     /// Loads the saved config and files, so a slow or failed registration never delays the
     /// first message. Called from `AppPushService.initialize()`.
@@ -74,13 +77,35 @@ final class IamController {
             files.removeAll()
         }
         let saved = store.load()
-        let (lang, messages) = loadSavedMessages(language())
-        snapshot = IamSnapshot(config: saved ?? IamSubscriptionConfig(), segments: files.load(.segments),
-                               messages: messages, messagesLanguage: lang)
-        AppPushService.log("IAM: started. enabled=\(snapshot.config.isIAMEnabled) cdnDomains=\(snapshot.config.cdnDomains) " +
-                           "segments=\(snapshot.segments != nil) messages=\(snapshot.messagesLanguage ?? "-")", level: .debug)
+        snapshot = IamSnapshot(config: saved ?? IamSubscriptionConfig())
+        AppPushService.log("IAM: started. enabled=\(snapshot.config.isIAMEnabled) cdnDomains=\(snapshot.config.cdnDomains)", level: .debug)
         onSnapshot?(snapshot)
         if isFirstLaunch(snapshot.config) { refresh(Kind.allCases, "first launch prefetch") }
+        // The saved files (up to 4 MB: read, sha256, parse, validate) load off the main thread
+        // (item 80). A fetch that lands first wins: a saved copy never replaces it.
+        let wanted = language()
+        startGeneration += 1
+        let generation = startGeneration
+        let messagesGeneration = self.messagesGeneration
+        Task.detached(priority: .utility) { [weak self] in
+            let segments = files.load(.segments)
+            let (lang, messages) = Self.loadSavedMessages(files, wanted)
+            await MainActor.run {
+                guard let self, self.started, generation == self.startGeneration else { return }
+                var next = self.snapshot
+                // Segments don't depend on the language: always used if nothing newer arrived.
+                if next.segments == nil { next.segments = segments }
+                // Messages only if the language didn't change meanwhile (that change loads its own).
+                if next.messages == nil, messagesGeneration == self.messagesGeneration, let messages {
+                    next.messages = messages
+                    next.messagesLanguage = lang
+                }
+                guard next != self.snapshot else { return }
+                self.snapshot = next
+                AppPushService.log("IAM: saved files loaded. segments=\(next.segments != nil) messages=\(next.messagesLanguage ?? "-")", level: .debug)
+                self.onSnapshot?(next)
+            }
+        }
     }
 
     // MARK: Hooks from the push core
@@ -122,7 +147,6 @@ final class IamController {
     func onForeground() {
         guard started else { return }
         // Never called for the launch foreground: the registration that follows covers it.
-        foregroundsSeen += 1
         if !snapshot.config.isIAMEnabled { return }
         let lastCheck = min(snapshot.segments?.meta.fetchedAtMs ?? 0, snapshot.messages?.meta.fetchedAtMs ?? 0)
         if clock() - lastCheck < Self.foregroundMinIntervalMs { return }
@@ -133,11 +157,27 @@ final class IamController {
         guard started else { return }
         let wanted = IamCdnResource.languageCandidates(language).first
         if wanted != snapshot.messagesLanguage {
-            // The new language's saved file, if any, until the refresh answers.
-            let (lang, saved) = loadSavedMessages(language)
-            snapshot.messages = saved
-            snapshot.messagesLanguage = lang
-            onSnapshot?(snapshot)
+            // The old language's messages stop at once. The new language's saved file, if any,
+            // shows until the refresh answers; it is read off the main thread (item 80) and
+            // dropped if a fetch filled the messages first.
+            let hadMessages = snapshot.messages != nil
+            snapshot.messages = nil
+            snapshot.messagesLanguage = nil
+            if hadMessages { onSnapshot?(snapshot) }
+            messagesGeneration += 1
+            let generation = messagesGeneration
+            if let files = fileStore {
+                Task.detached(priority: .userInitiated) { [weak self] in
+                    let (lang, saved) = Self.loadSavedMessages(files, language)
+                    await MainActor.run {
+                        guard let self, self.started, generation == self.messagesGeneration,
+                              self.snapshot.messages == nil, let saved else { return }
+                        self.snapshot.messages = saved
+                        self.snapshot.messagesLanguage = lang
+                        self.onSnapshot?(self.snapshot)
+                    }
+                }
+            }
         }
         refresh([.messages], "language changed to \(language)")
     }
@@ -179,6 +219,7 @@ final class IamController {
                 continue
             }
             running.insert(kind)
+            let store = fileStore
             let domains = domains()
             let language = language()
             AppPushService.log("IAM: refreshing \(kind) (\(reason)).", level: .debug)
@@ -193,7 +234,15 @@ final class IamController {
                     (resource, outcome) = await Self.fetchMessages(fetcher, language: language, domains: domains)
                 }
                 let offset = await fetcher.clockOffsetMs
-                self?.onFetched(kind, resource, outcome, offset)
+                // An "unchanged" answer may need the saved body we don't hold yet: read it here,
+                // off the main thread (item 80).
+                // Only when nothing is held for it (rare), and on a background thread: this Task
+                // itself runs on the main actor.
+                var saved: IamCachedCdnFile?
+                if case .unchanged = outcome, let store, self?.holds(kind, resource) == false {
+                    saved = await Task.detached(priority: .utility) { store.load(resource) }.value
+                }
+                self?.onFetched(kind, resource, outcome, offset, saved: saved)
             }
         }
     }
@@ -214,7 +263,14 @@ final class IamController {
         return (fallback, .failed(reason: "no language", allNotFound: false))
     }
 
-    func onFetched(_ kind: Kind, _ resource: IamCdnResource, _ outcome: IamFetchOutcome, _ clockOffsetMs: Int?) {
+    /// The snapshot already has this file's body, so an "unchanged" answer needs no disk read.
+    private func holds(_ kind: Kind, _ resource: IamCdnResource) -> Bool {
+        kind == .segments ? snapshot.segments != nil
+            : (snapshot.messages != nil && snapshot.messagesLanguage == resource.language)
+    }
+
+    func onFetched(_ kind: Kind, _ resource: IamCdnResource, _ outcome: IamFetchOutcome, _ clockOffsetMs: Int?,
+                   saved: IamCachedCdnFile? = nil) {
         running.remove(kind)
         let current = snapshot
         var next = current
@@ -229,7 +285,7 @@ final class IamController {
                 : (current.messagesLanguage == resource.language ? current.messages : nil)
             if let held {
                 next.set(kind, IamCachedCdnFile(body: held.body, json: held.json, meta: meta), resource.language)
-            } else if let file = fileStore?.load(resource) {
+            } else if let file = saved ?? fileStore?.load(resource) {
                 next.set(kind, file, resource.language)
                 contentChanged = true
             }
@@ -261,8 +317,7 @@ final class IamController {
         }
     }
 
-    private func loadSavedMessages(_ language: String) -> (String?, IamCachedCdnFile?) {
-        guard let store = fileStore else { return (nil, nil) }
+    nonisolated private static func loadSavedMessages(_ store: IamFileStore, _ language: String) -> (String?, IamCachedCdnFile?) {
         for lang in IamCdnResource.languageCandidates(language) {
             if let file = store.load(.messages(language: lang)) { return (lang, file) }
         }
@@ -277,7 +332,8 @@ final class IamController {
         rerun.removeAll()
         retriesThisSession = 0
         retryGeneration += 1
-        foregroundsSeen = 0
+        startGeneration += 1
+        messagesGeneration += 1
         onSnapshot = nil
         fetcher = nil
         fileStore = nil
@@ -544,15 +600,35 @@ final class IamRuntime {
         }
     }
 
+    /// Bumped per snapshot: a slower parse of an older file never overwrites a newer one.
+    private var publishGeneration = 0
+
+    /// Hands a snapshot to the engine. A changed messages file is parsed off the main actor
+    /// first (item 80); config-only changes go through at once.
     private func publish(_ snapshot: IamSnapshot) {
-        if snapshot.messages != parsedFrom {
-            parsed = Self.parseMessages(snapshot.messages?.json)
-            parsedFrom = snapshot.messages
+        publishGeneration += 1
+        let generation = publishGeneration
+        guard snapshot.messages != parsedFrom else {
+            engine?.onSnapshot(snapshot, parsed: parsed)
+            return
         }
-        engine?.onSnapshot(snapshot, parsed: parsed)
+        let json = snapshot.messages?.json
+        Task.detached(priority: .userInitiated) {
+            let (messages, unsupported) = Self.parseMessages(json)
+            await MainActor.run { [weak self] in
+                guard let self, generation == self.publishGeneration else { return }
+                self.parsed = messages
+                self.parsedFrom = snapshot.messages
+                for p in unsupported {
+                    AppPushService.emitError(PushError(code: .iamUnsupportedMessage, message: "In-app message \(p)"))
+                }
+                self.engine?.onSnapshot(snapshot, parsed: messages)
+            }
+        }
     }
 
-    static func parseMessages(_ json: IamJSON?) -> [IamMessage] {
+    /// The readable messages, and the problems to report as IAM_UNSUPPORTED_MESSAGE. Any thread.
+    nonisolated static func parseMessages(_ json: IamJSON?) -> ([IamMessage], [String]) {
         var out: [IamMessage] = []
         var problems: [String] = []
         for item in json?["messages"]?.array ?? [] {
@@ -561,19 +637,15 @@ final class IamRuntime {
             if let m = result.message { out.append(m) }
         }
         if !problems.isEmpty { AppPushService.log("IAM: messages file — \(problems.joined(separator: "; "))", level: .warn) }
-        for p in problems where p.contains(IamMessageParser.needsNewerBridge) {
-            AppPushService.emitError(PushError(code: .iamUnsupportedMessage, message: "In-app message \(p)"))
-        }
-        return out
+        return (out, problems.filter { $0.contains(IamMessageParser.needsNewerBridge) })
     }
 
     private func presenter(_ message: IamMessage, _ listener: IamPresenterListener, _ moreQueued: @escaping () -> Bool) -> IamDisplay {
         let language = IamController.shared.snapshot.messagesLanguage ?? AppPushService.shared.language
-        let p = IamPresenter(message: message, listener: listener, moreQueued: moreQueued, language: language) { [weak self] presenter in
-            IamSystemActionEffects(urlHandler: { self?.urlHandler }, presenterWindow: { [weak presenter] in presenter?.activeWindow })
+        return IamPresenter(message: message, listener: listener, moreQueued: moreQueued, language: language) { [weak self] presenter in
+            IamSystemActionEffects(urlHandler: { self?.urlHandler }, presenterWindow: { [weak presenter] in presenter?.activeWindow },
+                                   overlayChanged: { [weak presenter] up in presenter?.overlayChanged(isUp: up) })
         }
-        currentPresenter = p
-        return p
     }
 
     // MARK: Hooks

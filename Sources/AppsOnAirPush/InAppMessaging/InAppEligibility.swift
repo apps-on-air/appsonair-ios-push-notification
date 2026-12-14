@@ -47,9 +47,52 @@ final class IamDisplayState {
     /// Wall-clock time the last message (any) became visible; nil = never on this install.
     private(set) var lastShownAnyMs: Int?
 
-    init(dir: URL?) {
+    static let legacyCountsKey = "com.appsonair.iam.displayCounts"
+    static let legacyLastShownKey = "com.appsonair.iam.lastShownAt"
+
+    /// `legacy`: where builds before `state.json` kept their counters (item 80). Read once,
+    /// when no `state.json` exists yet, and deleted only once `state.json` was written (item 86):
+    /// a failed write keeps them for the next launch.
+    init(dir: URL?, legacy: UserDefaults? = .standard) {
         url = dir?.appendingPathComponent("state.json")
+        if let url, let legacy {
+            if FileManager.default.fileExists(atPath: url.path) {
+                // state.json holds the counters: old keys left by an earlier failed write go.
+                Self.removeLegacy(legacy)
+            } else {
+                migrate(from: legacy)
+            }
+        }
         load()
+    }
+
+    /// Set when migrated counters could not be written yet: the first save that succeeds
+    /// removes the old keys (item 86).
+    private var legacyPendingRemoval: UserDefaults?
+
+    private static func removeLegacy(_ defaults: UserDefaults) {
+        defaults.removeObject(forKey: legacyCountsKey)
+        defaults.removeObject(forKey: legacyLastShownKey)
+    }
+
+    /// Old format: `[id: count]` and `[id: epoch seconds]`, each JSON-encoded `Data`.
+    private func migrate(from defaults: UserDefaults) {
+        let removeLegacy = { Self.removeLegacy(defaults) }
+        let counts = defaults.data(forKey: Self.legacyCountsKey).flatMap { try? JSONDecoder().decode([String: Int].self, from: $0) } ?? [:]
+        guard !counts.isEmpty else { return removeLegacy() }
+        let shown = defaults.data(forKey: Self.legacyLastShownKey).flatMap { try? JSONDecoder().decode([String: Double].self, from: $0) } ?? [:]
+        let now = iamWallClockMs()
+        for (id, count) in counts where count > 0 {
+            let last = shown[id].flatMap { IamNum.int($0 * 1000) } ?? now
+            entries[id] = Entry(count: count, lastShownMs: last, lastPublishedMs: now)
+        }
+        lastShownAnyMs = entries.values.map(\.lastShownMs).max()
+        legacyPendingRemoval = defaults
+        guard save() else {
+            AppPushService.log("IAM: could not write state.json — old display counters kept until it can be.", level: .warn)
+            return
+        }
+        AppPushService.log("IAM: display counters of \(entries.count) message(s) moved to state.json.", level: .info)
     }
 
     subscript(id: String) -> Entry? { entries[id] }
@@ -111,8 +154,9 @@ final class IamDisplayState {
         }
     }
 
-    private func save() {
-        guard let url else { return }
+    @discardableResult
+    private func save() -> Bool {
+        guard let url else { return false }
         var messages: [String: IamJSON] = [:]
         for (id, e) in entries {
             messages[id] = .object([
@@ -122,7 +166,12 @@ final class IamDisplayState {
         }
         var obj: [String: IamJSON] = ["v": .int(1), "messages": .object(messages)]
         if let any = lastShownAnyMs { obj["last_shown_any_ms"] = .int(any) }
-        IamStorage.write(IamJSON.object(obj).jsonData, to: url)
+        let written = IamStorage.write(IamJSON.object(obj).jsonData, to: url)
+        if written, let legacy = legacyPendingRemoval {
+            legacyPendingRemoval = nil
+            Self.removeLegacy(legacy)
+        }
+        return written
     }
 }
 

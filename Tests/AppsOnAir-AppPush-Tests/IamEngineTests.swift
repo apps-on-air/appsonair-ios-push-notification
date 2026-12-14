@@ -517,6 +517,50 @@ final class IamEligibilityTests: XCTestCase {
         XCTAssertNotNil(check(#""redisplay":{"mode":"LIMITED","limit":2}"#))
     }
 
+    func testHugeNumbersInFileDoNotCrash() {
+        // item 69: these used to trap in Int(Double) or overflow on × 1000.
+        let m = IamFixtures.message(extra: #""priority":1e300,"redisplay":{"mode":"EVERY_TIME","delay_seconds":1e300},"start_at":1e300,"triggers":[[{"kind":"SESSION_TIME","value":1e300}]]"#)
+        XCTAssertEqual(m.delivery.priority, IamNum.maxSafe)
+        XCTAssertNil(IamFixtures.json(IamFixtures.messageJSON(extra: #""redisplay":{"mode":"LIMITED","limit":1e300}"#))
+            .object.map { IamMessageParser.parse(.object($0)).message } ?? nil)
+        state.recordShown("m1", nowMs: now)
+        XCTAssertNotNil(check(#""redisplay":{"mode":"EVERY_TIME","delay_seconds":1e300}"#))
+        let ctx = IamTriggerContext(triggers: [:], sessionElapsedMs: 1_000, sinceLastShownMs: nil, appOpen: false)
+        XCTAssertFalse(IamTriggerEvaluator.evaluate(m.delivery, ctx).matched)
+        XCTAssertEqual(IamNum.ms(seconds: Int.max), Int.max)
+        XCTAssertNil(IamNum.int(.nan))
+    }
+
+    func testLegacyCountersMigratedOnce() {
+        // item 80
+        let defaults = UserDefaults(suiteName: "iam-tests-\(UUID().uuidString)")!
+        defaults.set(try! JSONEncoder().encode(["old": 2]), forKey: IamDisplayState.legacyCountsKey)
+        defaults.set(try! JSONEncoder().encode(["old": 1_700_000_000.0]), forKey: IamDisplayState.legacyLastShownKey)
+        let dir = IamFixtures.tempDir()
+        let migrated = IamDisplayState(dir: dir, legacy: defaults)
+        XCTAssertEqual(migrated["old"]?.count, 2)
+        XCTAssertEqual(migrated["old"]?.lastShownMs, 1_700_000_000_000)
+        XCTAssertEqual(migrated.lastShownAnyMs, 1_700_000_000_000)
+        XCTAssertNil(defaults.data(forKey: IamDisplayState.legacyCountsKey), "removed once state.json was written")
+        defaults.set(try! JSONEncoder().encode(["old": 9]), forKey: IamDisplayState.legacyCountsKey)
+        XCTAssertEqual(IamDisplayState(dir: dir, legacy: defaults)["old"]?.count, 2, "state.json wins once it exists")
+    }
+
+    func testLegacyCountersKeptWhenStateJsonCannotBeWritten() {
+        // item 86: a failed write must not lose the old counters.
+        let defaults = UserDefaults(suiteName: "iam-tests-\(UUID().uuidString)")!
+        defaults.set(try! JSONEncoder().encode(["old": 2]), forKey: IamDisplayState.legacyCountsKey)
+        let missing = IamFixtures.tempDir().appendingPathComponent("no/such/dir", isDirectory: true)
+        let state = IamDisplayState(dir: missing, legacy: defaults)
+        XCTAssertNotNil(defaults.data(forKey: IamDisplayState.legacyCountsKey), "kept while state.json can't be written")
+        XCTAssertEqual(state["old"]?.count, 2, "still used in memory")
+        // The disk recovers: the next successful save removes the old keys.
+        try? FileManager.default.createDirectory(at: missing, withIntermediateDirectories: true)
+        state.recordShown("new", nowMs: 1)
+        XCTAssertNil(defaults.data(forKey: IamDisplayState.legacyCountsKey), "removed once state.json holds them")
+        XCTAssertEqual(IamDisplayState(dir: missing, legacy: defaults)["old"]?.count, 2)
+    }
+
     func testDisplayStatePersistsAndPrunesOnlyAfter90Days() {
         // item 31
         let dir = IamFixtures.tempDir()

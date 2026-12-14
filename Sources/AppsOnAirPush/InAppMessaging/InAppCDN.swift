@@ -198,45 +198,98 @@ protocol IamCdnTransport: Sendable {
     func execute(method: String, url: URL, maxBodyBytes: Int, timeout: TimeInterval?) async throws -> IamCdnResponse
 }
 
-/// URLSession with the CDN timeouts (§8.4): about 5 s to connect and 10 s between bytes,
-/// 15 s per request. Redirects are not followed (open decision 13): a redirect is a failure for
-/// that host, which keeps the same-host validator rule meaningful.
-final class IamURLSessionTransport: NSObject, IamCdnTransport, URLSessionDataDelegate, @unchecked Sendable {
+/// URLSession with the CDN timeouts (§8.4, item 20): 5 s for the response to start (connect),
+/// 10 s between bytes, 15 s per request. Redirects are not followed (open decision 13): a
+/// redirect is a failure for that host, which keeps the same-host validator rule meaningful.
+/// Bodies are counted while they arrive and cut off past the limit (item 80).
+final class IamURLSessionTransport: IamCdnTransport {
 
-    private lazy var session: URLSession = {
+    static let connectTimeoutMs = 5_000
+    private static let chunkBytes = 64 * 1024
+
+    private let session: URLSession
+
+    init() {
         let config = URLSessionConfiguration.ephemeral
         config.timeoutIntervalForRequest = 10
         config.timeoutIntervalForResource = 15
         config.requestCachePolicy = .reloadIgnoringLocalCacheData
         config.urlCache = nil
         config.waitsForConnectivity = false
-        return URLSession(configuration: config, delegate: self, delegateQueue: nil)
-    }()
+        session = URLSession(configuration: config, delegate: IamNoRedirects(), delegateQueue: nil)
+    }
 
     func execute(method: String, url: URL, maxBodyBytes: Int, timeout: TimeInterval?) async throws -> IamCdnResponse {
         var request = URLRequest(url: url, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: timeout ?? 10)
         request.httpMethod = method
         request.setValue("application/json", forHTTPHeaderField: "Accept")
-        let (data, response) = try await session.data(for: request)
+        let session = self.session
+        let connectLimit = min(Double(Self.connectTimeoutMs) / 1000, timeout ?? .infinity)
+
+        // Headers within the connect limit, or the request is cancelled.
+        let start = Task { try await session.bytes(for: request) }
+        let watchdog = Task {
+            try await Task.sleep(nanoseconds: UInt64(connectLimit * 1_000_000_000))
+            start.cancel()
+        }
+        let (bytes, response): (URLSession.AsyncBytes, URLResponse)
+        do {
+            // `start` is unstructured, so it doesn't see our cancellation by itself: pass it on,
+            // or a cancelled fetch or start check would keep its request open (item 86).
+            (bytes, response) = try await withTaskCancellationHandler {
+                try await start.value
+            } onCancel: {
+                start.cancel()
+            }
+            watchdog.cancel()
+        } catch {
+            watchdog.cancel()
+            // Our caller gave up: that's a cancellation, not a slow host (item 86).
+            if Task.isCancelled { throw CancellationError() }
+            if start.isCancelled { throw URLError(.timedOut) }
+            throw error
+        }
         guard let http = response as? HTTPURLResponse else { throw URLError(.badServerResponse) }
         var headers: [String: String] = [:]
         for (k, v) in http.allHeaderFields {
             if let k = k as? String { headers[k.lowercased()] = "\(v)" }
         }
-        if method == "HEAD" || http.statusCode != 200 { return IamCdnResponse(code: http.statusCode, headers: headers, body: nil) }
+        if method == "HEAD" || http.statusCode != 200 {
+            bytes.task.cancel()
+            return IamCdnResponse(code: http.statusCode, headers: headers, body: nil)
+        }
+        if http.expectedContentLength > Int64(maxBodyBytes) {
+            bytes.task.cancel()
+            throw IamCdnBodyTooLarge()
+        }
+        var data = Data()
+        data.reserveCapacity(max(0, min(Int(clamping: http.expectedContentLength), maxBodyBytes)))
+        // Gathered into `Data` in 64 KB chunks rather than one append per byte (item 86); the
+        // async iteration itself stays per byte, buffered by URLSession. The limit is checked
+        // on every chunk, so at most one chunk past it is ever held.
+        var chunk = [UInt8]()
+        chunk.reserveCapacity(Self.chunkBytes)
+        for try await byte in bytes {
+            chunk.append(byte)
+            guard chunk.count == Self.chunkBytes else { continue }
+            data.append(contentsOf: chunk)
+            chunk.removeAll(keepingCapacity: true)
+            if data.count > maxBodyBytes {
+                bytes.task.cancel()
+                throw IamCdnBodyTooLarge()
+            }
+        }
+        data.append(contentsOf: chunk)
         if data.count > maxBodyBytes { throw IamCdnBodyTooLarge() }
         return IamCdnResponse(code: http.statusCode, headers: headers, body: data)
     }
+}
 
+/// Refuses every redirect.
+private final class IamNoRedirects: NSObject, URLSessionTaskDelegate, Sendable {
     func urlSession(_ session: URLSession, task: URLSessionTask, willPerformHTTPRedirection response: HTTPURLResponse,
                     newRequest request: URLRequest, completionHandler: @escaping (URLRequest?) -> Void) {
         completionHandler(nil)
-    }
-
-    func urlSession(_ session: URLSession, dataTask: URLSessionDataTask, didReceive response: URLResponse,
-                    completionHandler: @escaping (URLSession.ResponseDisposition) -> Void) {
-        // Refuse an announced oversize body early; the hard check is on the received bytes.
-        if response.expectedContentLength > 4 * 1024 * 1024 { completionHandler(.cancel) } else { completionHandler(.allow) }
     }
 }
 
