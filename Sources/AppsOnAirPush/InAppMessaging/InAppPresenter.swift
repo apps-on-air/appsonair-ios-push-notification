@@ -1,569 +1,719 @@
 import UIKit
 import WebKit
 
-// MARK: - InAppContainerViewController
-//
-// Native modal container hosting the WKWebView-rendered message.
-// Presented with .overFullScreen so app content is visible behind the backdrop.
-//
-// Layouts:
-//   MODAL        — centered card, overlay backdrop, optional outside-tap dismiss
-//   BANNER_TOP   — top banner, no overlay, swipe-up to dismiss
-//   BANNER_BOTTOM — bottom banner, no overlay, swipe-down to dismiss
-//   FULL_SCREEN  — edge-to-edge, no overlay
-//   HTML         — treated as MODAL
-//
-// Dismiss paths: close button, swipe gesture, backdrop tap, JS bridge, auto-timer.
+// MARK: - Windows
 
-final class InAppContainerViewController: UIViewController {
+/// Finding somewhere to show (master §8.8).
+@MainActor
+enum IamWindows {
 
-    weak var iamDelegate: InAppContainerDelegate?
-    private(set) var message: InAppMessage?
-    private var renderer: InAppWebViewRenderer?
+    static func activeScene() -> UIWindowScene? {
+        let scenes = UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }
+        return scenes.first { $0.activationState == .foregroundActive }
+    }
 
-    private let backdropView  = UIView()
-    private let cardView      = UIView()
-    private var autoDismissTimer: Timer?
-    private var autoDismissRemaining: TimeInterval = 0
-    private var autoDismissStarted: Date?
-    private var isDismissing = false
+    /// The host app's top view controller (never the SDK's own window).
+    static func topViewController() -> UIViewController? {
+        guard let scene = activeScene() else { return nil }
+        let windows = scene.windows.filter { !($0 is IamPassthroughWindow) && !$0.isHidden }
+        // While the SDK window is key no app window is: then the app's normal-level window, not
+        // a toast or debug overlay window (item 75).
+        let window = windows.first { $0.isKeyWindow } ?? windows.first { $0.windowLevel == .normal } ?? windows.first
+        var top = window?.rootViewController
+        while let presented = top?.presentedViewController, !presented.isBeingDismissed { top = presented }
+        return top
+    }
+}
 
-    init(message: InAppMessage, renderer: InAppWebViewRenderer) {
-        self.message  = message
-        self.renderer = renderer
-        super.init(nibName: nil, bundle: nil)
-        modalPresentationStyle = .overFullScreen
+/// The SDK's own window, above the app and below system alerts (`.alert - 1`, item 54). For a
+/// banner, touches outside the card fall through to the app.
+final class IamPassthroughWindow: UIWindow {
+    /// Touches that hit nothing but the root view pass through.
+    var passesThroughOutsideCard = false
 
-        // Animation per style (reduced motion always fades)
-        let animation = message.style?.animation ?? "SLIDE"
-        if UIAccessibility.isReduceMotionEnabled || animation == "FADE" || animation == "NONE" {
-            modalTransitionStyle = .crossDissolve
-        } else {
-            modalTransitionStyle = .coverVertical
+    override func hitTest(_ point: CGPoint, with event: UIEvent?) -> UIView? {
+        let hit = super.hitTest(point, with: event)
+        if passesThroughOutsideCard && (hit === rootViewController?.view || hit === self) { return nil }
+        return hit
+    }
+}
+
+// MARK: - Container
+
+/// Card geometry per position (master §8.8).
+struct IamCardGeometry {
+    let margin: CGFloat
+    let maxWidth: CGFloat
+    /// Of the safe-area height.
+    let maxHeightFraction: CGFloat
+
+    static let banner = IamCardGeometry(margin: 12, maxWidth: 600, maxHeightFraction: 0.40)
+    static let modal = IamCardGeometry(margin: 24, maxWidth: 480, maxHeightFraction: 0.85)
+
+    static func of(_ position: IamLayout) -> IamCardGeometry? {
+        switch position {
+        case .bannerTop, .bannerBottom: return .banner
+        case .modal, .html: return .modal
+        case .fullScreen: return nil
         }
+    }
+}
+
+@MainActor
+protocol IamContainerDelegate: AnyObject {
+    func containerRequestedDismiss(_ reason: InAppDismissReason)
+    /// The container is on screen again, e.g. after something it presented went away.
+    func containerDidAppear()
+    func containerEnvironmentChanged()
+    func containerThemeChanged()
+}
+
+/// Lays the message out in the SDK window (items 48, 53–57). No native close button and no
+/// corner clip: the template draws its own (item 53).
+@MainActor
+final class IamContainerViewController: UIViewController {
+
+    static let enterMs = 250
+    static let exitMs = 200
+    static let reducedMotionMs = 150
+    static let resizeMs = 150
+    static let modalStartScale: CGFloat = 0.92
+    static let defaultDim = UIColor.black.withAlphaComponent(CGFloat(0x80) / 255)
+
+    weak var delegate: IamContainerDelegate?
+    let message: IamMessage
+    let position: IamLayout
+    let card = UIView()
+    private let backdrop = UIView()
+    private var heightConstraint: NSLayoutConstraint?
+    private var contentHeight: CGFloat?
+    private var lastEnvironmentSize: CGSize = .zero
+    /// The app screen under the message: status bar and rotation follow it (item 75).
+    private weak var host: UIViewController?
+    /// Keyboard frame in screen coordinates; nil while it is down (item 77).
+    private var keyboardFrame: CGRect?
+    private var keyboardObservers: [NSObjectProtocol] = []
+
+    init(message: IamMessage, host: UIViewController?) {
+        self.message = message
+        self.position = message.position == .html ? .modal : message.position
+        self.host = host
+        super.init(nibName: nil, bundle: nil)
+    }
+
+    // MARK: Status bar and rotation (item 75)
+
+    /// The app's screen right now: looked up on every ask, so a screen pushed or replaced while
+    /// the message is up is followed; the one seen at `show()` is the fallback.
+    private var currentHost: UIViewController? { IamWindows.topViewController() ?? host }
+
+    /// UIKit's own rule: a container (tab bar, navigation, custom) may hand the status bar to a
+    /// child; follow that chain to the screen that actually decides.
+    private static func resolve(_ vc: UIViewController?, _ child: (UIViewController) -> UIViewController?) -> UIViewController? {
+        var current = vc
+        for _ in 0..<16 {
+            guard let c = current, let next = child(c), next !== c else { break }
+            current = next
+        }
+        return current
+    }
+
+    private var statusBarStyleSource: UIViewController? { Self.resolve(currentHost) { $0.childForStatusBarStyle } }
+    private var statusBarHiddenSource: UIViewController? { Self.resolve(currentHost) { $0.childForStatusBarHidden } }
+
+    override var preferredStatusBarStyle: UIStatusBarStyle { statusBarStyleSource?.preferredStatusBarStyle ?? .default }
+    override var prefersStatusBarHidden: Bool { statusBarHiddenSource?.prefersStatusBarHidden ?? false }
+    override var preferredStatusBarUpdateAnimation: UIStatusBarAnimation { statusBarHiddenSource?.preferredStatusBarUpdateAnimation ?? .fade }
+    override var supportedInterfaceOrientations: UIInterfaceOrientationMask {
+        currentHost?.supportedInterfaceOrientations ?? super.supportedInterfaceOrientations
+    }
+    override var shouldAutorotate: Bool { currentHost?.shouldAutorotate ?? true }
+    override var prefersHomeIndicatorAutoHidden: Bool {
+        Self.resolve(currentHost) { $0.childForHomeIndicatorAutoHidden }?.prefersHomeIndicatorAutoHidden ?? false
     }
 
     required init?(coder: NSCoder) { fatalError("init(coder:) not supported") }
 
+    override func viewDidAppear(_ animated: Bool) {
+        super.viewDidAppear(animated)
+        delegate?.containerDidAppear()
+    }
+
+    var isBanner: Bool { position == .bannerTop || position == .bannerBottom }
+    var blocksApp: Bool { !isBanner }
+
     override func viewDidLoad() {
         super.viewDidLoad()
         view.backgroundColor = .clear
-        setupLayout()
-        setupGestures()
-    }
 
-    override func viewDidAppear(_ animated: Bool) {
-        super.viewDidAppear(animated)
-        startAutoDismissIfNeeded()
-        NotificationCenter.default.addObserver(self, selector: #selector(onBackground),
-            name: UIApplication.didEnterBackgroundNotification, object: nil)
-        NotificationCenter.default.addObserver(self, selector: #selector(onForeground),
-            name: UIApplication.didBecomeActiveNotification,   object: nil)
-    }
+        backdrop.translatesAutoresizingMaskIntoConstraints = false
+        backdrop.backgroundColor = backdropColor()
+        backdrop.isUserInteractionEnabled = !isBanner
+        // Nothing is seen, tappable or read out until the page has rendered (item 70).
+        backdrop.alpha = 0
+        view.accessibilityElementsHidden = true
+        view.addSubview(backdrop)
+        pin(backdrop, to: view)
+        if !isBanner {
+            backdrop.addGestureRecognizer(UITapGestureRecognizer(target: self, action: #selector(backdropTapped)))
+        }
 
-    override func viewDidDisappear(_ animated: Bool) {
-        super.viewDidDisappear(animated)
-        autoDismissTimer?.invalidate()
-        autoDismissTimer = nil
-        NotificationCenter.default.removeObserver(self)
-    }
+        card.translatesAutoresizingMaskIntoConstraints = false
+        card.backgroundColor = .clear
+        card.alpha = 0 // laid out at full size, invisible, until `rendered` (item 48)
+        view.addSubview(card)
+        layoutCard()
 
-    // MARK: - Layout
+        if isBanner {
+            let swipe = UISwipeGestureRecognizer(target: self, action: #selector(swiped))
+            swipe.direction = position == .bannerTop ? .up : .down
+            card.addGestureRecognizer(swipe)
+        }
 
-    private func setupLayout() {
-        guard let message = message, let webView = renderer?.webView else { return }
-        let layout = message.layout ?? .modal
-        let style  = message.style
-
-        switch layout {
-        case .modal, .html:
-            setupModalLayout(webView: webView, style: style)
-        case .bannerTop:
-            setupBannerLayout(webView: webView, style: style, isTop: true)
-        case .bannerBottom:
-            setupBannerLayout(webView: webView, style: style, isTop: false)
-        case .fullScreen:
-            setupFullScreenLayout(webView: webView)
+        let center = NotificationCenter.default
+        keyboardObservers = [UIResponder.keyboardWillChangeFrameNotification, UIResponder.keyboardWillHideNotification].map { name in
+            center.addObserver(forName: name, object: nil, queue: .main) { [weak self] note in
+                let frame = (note.userInfo?[UIResponder.keyboardFrameEndUserInfoKey] as? NSValue)?.cgRectValue
+                let hiding = note.name == UIResponder.keyboardWillHideNotification
+                MainActor.assumeIsolated {
+                    guard let self else { return }
+                    self.keyboardFrame = hiding ? nil : frame
+                    self.delegate?.containerEnvironmentChanged()
+                }
+            }
         }
     }
 
-    private func setupModalLayout(webView: WKWebView, style: InAppMessageStyle?) {
-        // Backdrop
-        backdropView.translatesAutoresizingMaskIntoConstraints = false
-        backdropView.backgroundColor = hexColor(style?.overlayColor) ?? UIColor.black.withAlphaComponent(0.5)
-        view.addSubview(backdropView)
-        NSLayoutConstraint.activate([
-            backdropView.topAnchor.constraint(equalTo: view.topAnchor),
-            backdropView.bottomAnchor.constraint(equalTo: view.bottomAnchor),
-            backdropView.leadingAnchor.constraint(equalTo: view.leadingAnchor),
-            backdropView.trailingAnchor.constraint(equalTo: view.trailingAnchor),
-        ])
-
-        // Card
-        cardView.translatesAutoresizingMaskIntoConstraints = false
-        cardView.backgroundColor = .clear
-        cardView.layer.cornerRadius = CGFloat(style?.cornerRadius ?? 12)
-        cardView.layer.masksToBounds = true
-        view.addSubview(cardView)
-
-        // Width: min(window − 48, 480); height: max 85% of safe area
-        let widthConstraint = cardView.widthAnchor.constraint(equalTo: view.widthAnchor, constant: -48)
-        widthConstraint.priority = .defaultHigh
-        let maxWidthConstraint = cardView.widthAnchor.constraint(lessThanOrEqualToConstant: 480)
-        maxWidthConstraint.priority = .required
-
-        NSLayoutConstraint.activate([
-            cardView.centerXAnchor.constraint(equalTo: view.centerXAnchor),
-            cardView.centerYAnchor.constraint(equalTo: view.centerYAnchor),
-            widthConstraint,
-            maxWidthConstraint,
-            cardView.heightAnchor.constraint(lessThanOrEqualTo: view.safeAreaLayoutGuide.heightAnchor, multiplier: 0.85),
-        ])
-
-        embedWebView(webView, in: cardView)
-
-        if style?.closeButton ?? true {
-            addCloseButton(to: cardView)
-        }
+    /// The message is gone: stop listening.
+    func detach() {
+        keyboardObservers.forEach(NotificationCenter.default.removeObserver)
+        keyboardObservers.removeAll()
     }
 
-    private func setupBannerLayout(webView: WKWebView, style: InAppMessageStyle?, isTop: Bool) {
-        cardView.translatesAutoresizingMaskIntoConstraints = false
-        cardView.backgroundColor = .clear
-        view.addSubview(cardView)
+    /// The page rendered and the message is about to appear: it becomes readable, and a
+    /// blocking one keeps VoiceOver inside it (items 57, 70).
+    func prepareReveal() {
+        view.accessibilityElementsHidden = false
+        setAccessibilityModal(blocksApp)
+        setNeedsStatusBarAppearanceUpdate()
+    }
 
-        // Banners don't scroll — the whole card slides away on swipe.
-        // Disabling scroll here lets gesture recognizers on the scrollView propagate.
-        webView.scrollView.isScrollEnabled = false
+    /// Off while a Safari view is presented over the message, so VoiceOver can reach it (item 82).
+    func setAccessibilityModal(_ modal: Bool) {
+        view.accessibilityViewIsModal = modal
+        card.accessibilityViewIsModal = modal
+    }
 
-        // Width: window − 24, max 600
-        let widthConstraint = cardView.widthAnchor.constraint(equalTo: view.widthAnchor, constant: -24)
-        widthConstraint.priority = .defaultHigh
-        let maxWidthConstraint = cardView.widthAnchor.constraint(lessThanOrEqualToConstant: 600)
-        maxWidthConstraint.priority = .required
+    private func backdropColor() -> UIColor {
+        if let c = message.style.overlayColor {
+            return UIColor(red: c.red, green: c.green, blue: c.blue, alpha: c.alpha)
+        }
+        return position == .modal ? Self.defaultDim : .clear
+    }
 
-        var constraints: [NSLayoutConstraint] = [
-            cardView.centerXAnchor.constraint(equalTo: view.centerXAnchor),
-            widthConstraint,
-            maxWidthConstraint,
-            // Minimum height so the banner is always visible.
-            cardView.heightAnchor.constraint(greaterThanOrEqualToConstant: 48),
-            cardView.heightAnchor.constraint(lessThanOrEqualTo: view.heightAnchor, multiplier: 0.4),
+    private func layoutCard() {
+        let safe = view.safeAreaLayoutGuide
+        guard let g = IamCardGeometry.of(position) else {
+            pin(card, to: view) // full screen: edge to edge; the page gets the safe area
+            return
+        }
+        let width = card.widthAnchor.constraint(equalTo: safe.widthAnchor, constant: -2 * g.margin)
+        width.priority = .defaultHigh
+        let height = card.heightAnchor.constraint(equalTo: safe.heightAnchor, multiplier: g.maxHeightFraction)
+        height.priority = .defaultHigh
+        heightConstraint = height
+        var constraints = [
+            card.centerXAnchor.constraint(equalTo: safe.centerXAnchor),
+            width,
+            card.widthAnchor.constraint(lessThanOrEqualToConstant: g.maxWidth),
+            card.heightAnchor.constraint(lessThanOrEqualTo: safe.heightAnchor, multiplier: g.maxHeightFraction),
+            height,
         ]
-
-        if isTop {
-            constraints.append(cardView.topAnchor.constraint(equalTo: view.safeAreaLayoutGuide.topAnchor))
-        } else {
-            constraints.append(cardView.bottomAnchor.constraint(equalTo: view.safeAreaLayoutGuide.bottomAnchor))
+        switch position {
+        case .bannerTop:
+            constraints.append(card.topAnchor.constraint(equalTo: safe.topAnchor, constant: g.margin))
+        case .bannerBottom:
+            // Above the keyboard when it is up (item 57).
+            constraints.append(card.bottomAnchor.constraint(equalTo: view.keyboardLayoutGuide.topAnchor, constant: -g.margin))
+            let notBelowSafe = card.bottomAnchor.constraint(lessThanOrEqualTo: safe.bottomAnchor, constant: -g.margin)
+            constraints.append(notBelowSafe)
+        default:
+            constraints.append(card.centerYAnchor.constraint(equalTo: safe.centerYAnchor))
         }
         NSLayoutConstraint.activate(constraints)
-
-        embedWebView(webView, in: cardView)
     }
 
-    private func setupFullScreenLayout(webView: WKWebView) {
+    func attach(_ webView: WKWebView) {
         webView.translatesAutoresizingMaskIntoConstraints = false
-        view.addSubview(webView)
-        NSLayoutConstraint.activate([
-            webView.topAnchor.constraint(equalTo: view.topAnchor),
-            webView.bottomAnchor.constraint(equalTo: view.bottomAnchor),
-            webView.leadingAnchor.constraint(equalTo: view.leadingAnchor),
-            webView.trailingAnchor.constraint(equalTo: view.trailingAnchor),
-        ])
+        card.addSubview(webView)
+        pin(webView, to: card)
+        view.layoutIfNeeded()
     }
 
-    private func embedWebView(_ webView: WKWebView, in container: UIView) {
-        webView.translatesAutoresizingMaskIntoConstraints = false
-        container.addSubview(webView)
-        NSLayoutConstraint.activate([
-            webView.topAnchor.constraint(equalTo: container.topAnchor),
-            webView.bottomAnchor.constraint(equalTo: container.bottomAnchor),
-            webView.leadingAnchor.constraint(equalTo: container.leadingAnchor),
-            webView.trailingAnchor.constraint(equalTo: container.trailingAnchor),
-        ])
-    }
-
-    private func addCloseButton(to containerView: UIView) {
-        let closeButton = UIButton(type: .system)
-        closeButton.translatesAutoresizingMaskIntoConstraints = false
-        closeButton.setImage(UIImage(systemName: "xmark"), for: .normal)
-        closeButton.tintColor       = .label
-        closeButton.backgroundColor = UIColor.systemBackground.withAlphaComponent(0.8)
-        closeButton.layer.cornerRadius = 16
-        closeButton.layer.masksToBounds = true
-        closeButton.addTarget(self, action: #selector(onCloseButtonTapped), for: .touchUpInside)
-        containerView.addSubview(closeButton)
-        containerView.bringSubviewToFront(closeButton)
-        NSLayoutConstraint.activate([
-            closeButton.topAnchor.constraint(equalTo: containerView.topAnchor, constant: 8),
-            closeButton.trailingAnchor.constraint(equalTo: containerView.trailingAnchor, constant: -8),
-            closeButton.widthAnchor.constraint(equalToConstant: 32),
-            closeButton.heightAnchor.constraint(equalToConstant: 32),
-        ])
-    }
-
-    // MARK: - Gestures
-
-    private func setupGestures() {
-        guard let message = message else { return }
-        let layout = message.layout ?? .modal
-
-        switch layout {
-        case .modal, .html:
-            guard message.style?.dismissOnOutsideClick ?? true else { return }
-            let tap = UITapGestureRecognizer(target: self, action: #selector(onBackdropTapped(_:)))
-            backdropView.addGestureRecognizer(tap)
-        case .bannerTop:
-            // Attach to webView.scrollView — WKWebView's internal scroll view intercepts
-            // all pan/swipe touches on the cardView, so gestures on cardView never fire.
-            let swipe = UISwipeGestureRecognizer(target: self, action: #selector(onSwipeDismiss))
-            swipe.direction = .up
-            renderer?.webView?.scrollView.addGestureRecognizer(swipe)
-        case .bannerBottom:
-            let swipe = UISwipeGestureRecognizer(target: self, action: #selector(onSwipeDismiss))
-            swipe.direction = .down
-            renderer?.webView?.scrollView.addGestureRecognizer(swipe)
-        case .fullScreen:
-            break
+    /// The page's height in points; clamped to the layout maximum by the constraints.
+    func setContentHeight(_ height: Int, animated: Bool) {
+        guard let heightConstraint else { return }
+        contentHeight = CGFloat(height)
+        heightConstraint.isActive = false
+        let next = card.heightAnchor.constraint(equalToConstant: CGFloat(height))
+        next.priority = .defaultHigh
+        next.isActive = true
+        self.heightConstraint = next
+        if animated && !UIAccessibility.isReduceMotionEnabled {
+            UIView.animate(withDuration: Double(Self.resizeMs) / 1000) { self.view.layoutIfNeeded() }
+        } else {
+            view.layoutIfNeeded()
         }
     }
 
-    // MARK: - Auto-dismiss (pauses in background, per spec §8.8)
+    // MARK: Animations (item 56)
 
-    private func startAutoDismissIfNeeded() {
-        guard let seconds = message?.style?.autoDismissSeconds, seconds > 0 else { return }
-        autoDismissRemaining = seconds
-        scheduleAutoDismissTimer(interval: seconds)
+    private var duration: (enter: Double, exit: Double) {
+        if message.style.animation == .none { return (0, 0) }
+        if UIAccessibility.isReduceMotionEnabled { return (Double(Self.reducedMotionMs) / 1000, Double(Self.reducedMotionMs) / 1000) }
+        return (Double(Self.enterMs) / 1000, Double(Self.exitMs) / 1000)
     }
 
-    private func scheduleAutoDismissTimer(interval: TimeInterval) {
-        autoDismissStarted = Date()
-        autoDismissTimer = Timer.scheduledTimer(withTimeInterval: interval, repeats: false) { [weak self] _ in
-            self?.triggerDismiss(reason: .auto)
+    private var fadeOnly: Bool { UIAccessibility.isReduceMotionEnabled || message.style.animation == .fade }
+
+    private func hiddenTransform() -> CGAffineTransform {
+        if fadeOnly { return .identity }
+        view.layoutIfNeeded()
+        switch position {
+        case .bannerTop: return CGAffineTransform(translationX: 0, y: -(card.frame.maxY + 8))
+        case .bannerBottom: return CGAffineTransform(translationX: 0, y: view.bounds.height - card.frame.minY + 8)
+        case .fullScreen: return CGAffineTransform(translationX: 0, y: view.bounds.height)
+        default: return CGAffineTransform(scaleX: Self.modalStartScale, y: Self.modalStartScale)
         }
     }
 
-    @objc private func onBackground() {
-        guard let timer = autoDismissTimer, timer.isValid, let started = autoDismissStarted else { return }
-        autoDismissRemaining = max(0, autoDismissRemaining - Date().timeIntervalSince(started))
-        autoDismissTimer?.invalidate()
-        autoDismissTimer = nil
+    func animateIn(completion: @escaping () -> Void) {
+        backdrop.alpha = 0
+        card.transform = hiddenTransform()
+        let fades = fadeOnly || position == .modal
+        card.alpha = fades ? 0 : 1
+        UIView.animate(withDuration: duration.enter, delay: 0, options: [.curveEaseOut, .allowUserInteraction], animations: {
+            self.backdrop.alpha = 1
+            self.card.transform = .identity
+            self.card.alpha = 1
+        }, completion: { _ in
+            completion()
+            UIAccessibility.post(notification: self.blocksApp ? .screenChanged : .layoutChanged, argument: self.card)
+        })
     }
 
-    @objc private func onForeground() {
-        guard autoDismissRemaining > 0 else { return }
-        scheduleAutoDismissTimer(interval: autoDismissRemaining)
+    func animateOut(completion: @escaping () -> Void) {
+        let target = hiddenTransform()
+        let fades = fadeOnly || position == .modal
+        UIView.animate(withDuration: duration.exit, delay: 0, options: [.curveEaseIn], animations: {
+            self.backdrop.alpha = 0
+            self.card.transform = target
+            if fades { self.card.alpha = 0 }
+        }, completion: { _ in completion() })
     }
 
-    // MARK: - Dismiss actions
+    // MARK: Gestures (item 55)
 
-    @objc private func onCloseButtonTapped() { triggerDismiss(reason: .closeButton) }
-
-    @objc private func onBackdropTapped(_ gesture: UITapGestureRecognizer) {
-        let location = gesture.location(in: view)
-        guard !cardView.frame.contains(location) else { return }
-        triggerDismiss(reason: .backdrop)
+    @objc private func backdropTapped() {
+        guard message.style.dismissible, message.style.dismissOnOutsideClick else { return }
+        delegate?.containerRequestedDismiss(.backdrop)
     }
 
-    @objc private func onSwipeDismiss() { triggerDismiss(reason: .swipe) }
-
-    /// Entry point for all dismiss paths. Guards against double-dismiss.
-    func triggerDismiss(reason: InAppDismissReason) {
-        guard !isDismissing else { return }
-        isDismissing = true
-        autoDismissTimer?.invalidate()
-        autoDismissTimer = nil
-        iamDelegate?.container(self, didDismissWithReason: reason)
+    @objc private func swiped() {
+        guard message.style.dismissible else { return }
+        delegate?.containerRequestedDismiss(.swipe)
     }
 
-    // MARK: - Hex color helper
-
-    private func hexColor(_ hex: String?) -> UIColor? {
-        guard let hex = hex else { return nil }
-        var str = hex.trimmingCharacters(in: .whitespaces)
-        if str.hasPrefix("#") { str = String(str.dropFirst()) }
-        guard str.count == 6 || str.count == 8 else { return nil }
-        var value: UInt64 = 0
-        guard Scanner(string: str).scanHexInt64(&value) else { return nil }
-        if str.count == 8 {
-            return UIColor(
-                red:   CGFloat((value >> 24) & 0xFF) / 255,
-                green: CGFloat((value >> 16) & 0xFF) / 255,
-                blue:  CGFloat((value >> 8)  & 0xFF) / 255,
-                alpha: CGFloat( value        & 0xFF) / 255
-            )
-        }
-        return UIColor(
-            red:   CGFloat((value >> 16) & 0xFF) / 255,
-            green: CGFloat((value >> 8)  & 0xFF) / 255,
-            blue:  CGFloat( value        & 0xFF) / 255,
-            alpha: 1
-        )
-    }
-}
-
-// MARK: - InAppContainerDelegate
-
-@MainActor
-protocol InAppContainerDelegate: AnyObject {
-    func container(_ vc: InAppContainerViewController, didDismissWithReason reason: InAppDismissReason)
-    func container(_ vc: InAppContainerViewController, didClickAction actionId: String, url: String?)
-}
-
-// MARK: - InAppPresenter
-//
-// Finds the topmost UIViewController, fires will/did display callbacks,
-// and presents InAppContainerViewController.
-// All state accessed on the main actor.
-
-@MainActor
-final class InAppPresenter {
-
-    static let shared = InAppPresenter()
-    private init() {}
-
-    private weak var currentContainer: InAppContainerViewController?
-    private var currentRenderer: InAppWebViewRenderer?
-    private var pendingMessage: InAppMessage?
-    private weak var currentController: InAppController?
-
-    // True from present() through cleanUp() — covers both the loading phase
-    // (renderer loading HTML, container not yet created) and the visible phase.
-    private var isBusy = false
-
-    // Bug 2 fix: retry once on render failure; skip for the rest of the session after that.
-    private var renderRetryCount: [String: Int] = [:]
-    private var sessionSkippedIds: Set<String>  = []
-
-    var isPresenting: Bool { isBusy }
-
-    // MARK: - Present
-
-    func present(message: InAppMessage, controller: InAppController) {
-        guard !isPresenting else {
-            AppPushService.log("IAM presenter: already presenting, skipping message \(message.id)", level: .debug)
-            return
-        }
-
-        // Skip messages that exhausted render retries this session.
-        if sessionSkippedIds.contains(message.id) {
-            AppPushService.log("IAM: session-skipped message \(message.id)", level: .debug)
-            controller.notifySkipped(messageId: message.id)
-            return
-        }
-
-        // Fire willDisplay — host app can call preventDefault() to suppress.
-        let willEvent = InAppWillDisplayEvent(messageId: message.id)
-        controller.listener?.iamWillDisplay(event: willEvent)
-        guard !willEvent.isPreventDefault else {
-            AppPushService.log("IAM: display prevented for message \(message.id)", level: .debug)
-            // Message was never shown — do NOT fire a DISMISS event.
-            controller.notifySkipped(messageId: message.id)
-            return
-        }
-
-        isBusy            = true
-        pendingMessage    = message
-        currentController = controller
-
-        let renderer = InAppWebViewRenderer()
-        renderer.delegate = self
-        currentRenderer   = renderer
-        renderer.load(message: message)
-        AppPushService.log("IAM presenter: loading message \(message.id)", level: .debug)
-    }
-
-    // MARK: - Show (called after renderer fires rendererDidRender)
-
-    private func showPendingMessage(renderer: InAppWebViewRenderer) {
-        guard let message = pendingMessage,
-              let controller = currentController,
-              let topVC = topmostViewController() else {
-            cleanUp()
-            return
-        }
-
-        let container = InAppContainerViewController(message: message, renderer: renderer)
-        container.iamDelegate = self
-        currentContainer = container
-
-        let animated = (message.style?.animation ?? "SLIDE") != "NONE"
-            && !UIAccessibility.isReduceMotionEnabled
-
-        topVC.present(container, animated: animated) { [weak self] in
-            guard let self else { return }
-            self.currentController?.notifyDisplay(messageId: message.id)
-            self.currentController?.listener?.iamDidDisplay(event: InAppDisplayEvent(messageId: message.id))
-            AppPushService.log("IAM presenter: displayed message \(message.id)", level: .debug)
-        }
-    }
-
-    // MARK: - Dismiss
-
-    private func dismissContainer(_ container: InAppContainerViewController, reason: InAppDismissReason) {
-        guard let message = container.message, let controller = currentController else {
-            cleanUp()
-            return
-        }
-
-        controller.listener?.iamWillDismiss(event: InAppDismissEvent(messageId: message.id, reason: reason))
-
-        let animated = (message.style?.animation ?? "SLIDE") != "NONE"
-            && !UIAccessibility.isReduceMotionEnabled
-
-        container.dismiss(animated: animated) { [weak self] in
-            guard let self else { return }
-            controller.listener?.iamDidDismiss(event: InAppDismissEvent(messageId: message.id, reason: reason))
-            controller.notifyDismissed(messageId: message.id, reason: reason)
-            AppPushService.log("IAM presenter: dismissed message \(message.id) reason=\(reason)", level: .debug)
-            self.cleanUp()
-        }
-    }
-
-    private func cleanUp() {
-        currentRenderer?.destroy()
-        currentRenderer   = nil
-        currentContainer  = nil
-        pendingMessage    = nil
-        currentController = nil
-        isBusy            = false
-    }
-
-    // MARK: - URL handling
-
-    private func handleURL(_ urlString: String) {
-        // Check host-app handler first
-        if let handler = currentController?.urlHandler, handler(urlString) { return }
-
-        guard let url = URL(string: urlString) else { return }
-
-        // Blocked schemes (spec §4.3)
-        let blockedSchemes = ["javascript", "data", "file", "content", "intent",
-                              "about", "blob", "vbscript", "android-app"]
-        if let scheme = url.scheme, blockedSchemes.contains(scheme) { return }
-
-        UIApplication.shared.open(url, options: [:], completionHandler: nil)
-    }
-
-    // MARK: - Topmost VC
-
-    private func topmostViewController() -> UIViewController? {
-        let scene = UIApplication.shared.connectedScenes
-            .compactMap { $0 as? UIWindowScene }
-            .first { $0.activationState == .foregroundActive }
-
-        guard let rootVC = scene?.keyWindow?.rootViewController else { return nil }
-
-        var topVC = rootVC
-        while let presented = topVC.presentedViewController,
-              !(presented is InAppContainerViewController) {
-            topVC = presented
-        }
-        return topVC
-    }
-}
-
-// MARK: - InAppWebViewRendererDelegate
-
-extension InAppPresenter: InAppWebViewRendererDelegate {
-
-    func rendererDidRender(_ renderer: InAppWebViewRenderer) {
-        showPendingMessage(renderer: renderer)
-    }
-
-    func renderer(_ renderer: InAppWebViewRenderer, didClickAction actionId: String, url: String?) {
-        guard let container = currentContainer else { return }
-        container.iamDelegate?.container(container, didClickAction: actionId, url: url)
-    }
-
-    func renderer(_ renderer: InAppWebViewRenderer, didDismissWithReason reason: InAppDismissReason) {
-        currentContainer?.triggerDismiss(reason: reason)
-    }
-
-    func renderer(_ renderer: InAppWebViewRenderer, didNavigateTo url: String) -> Bool {
-        handleURL(url)
+    override func accessibilityPerformEscape() -> Bool {
+        guard message.style.dismissible else { return false }
+        delegate?.containerRequestedDismiss(.backButton)
         return true
     }
 
-    func rendererDidGoToPage(_ renderer: InAppWebViewRenderer, pageId: String) {
-        guard let message = currentContainer?.message ?? pendingMessage else { return }
-        currentController?.notifyPageView(messageId: message.id, pageId: pageId)
+    // MARK: Environment (item 51)
+
+    override func viewDidLayoutSubviews() {
+        super.viewDidLayoutSubviews()
+        if view.bounds.size != lastEnvironmentSize {
+            lastEnvironmentSize = view.bounds.size
+            delegate?.containerEnvironmentChanged()
+        }
     }
 
-    func renderer(_ renderer: InAppWebViewRenderer, didFailWithError error: InAppError) {
-        AppPushService.log("IAM renderer error: \(error.message)", level: .warn)
-        currentController?.listener?.iamDidError(error)
-        if let container = currentContainer {
-            // Message was visible — normal dismiss path.
-            container.triggerDismiss(reason: .system)
-        } else {
-            // Failed before presentation — message was never shown; no DISMISS event.
-            let msgId = pendingMessage?.id ?? ""
-            let retries = renderRetryCount[msgId] ?? 0
-            if retries < 1, let msg = pendingMessage {
-                // Retry once.
-                renderRetryCount[msgId] = retries + 1
-                AppPushService.log("IAM: retrying render for \(msgId)", level: .debug)
-                currentRenderer?.destroy()
-                currentRenderer = nil
-                let newRenderer = InAppWebViewRenderer()
-                newRenderer.delegate = self
-                currentRenderer = newRenderer
-                newRenderer.load(message: msg)
-                return
-            }
-            // Exhausted retries — skip for this session.
-            sessionSkippedIds.insert(msgId)
-            renderRetryCount.removeValue(forKey: msgId)
-            AppPushService.log("IAM: render failed after retry, skipping \(msgId) for session", level: .warn)
-            currentController?.notifySkipped(messageId: msgId)
-            cleanUp()
+    override func viewSafeAreaInsetsDidChange() {
+        super.viewSafeAreaInsetsDidChange()
+        delegate?.containerEnvironmentChanged()
+    }
+
+    override func traitCollectionDidChange(_ previous: UITraitCollection?) {
+        super.traitCollectionDidChange(previous)
+        if previous?.userInterfaceStyle != traitCollection.userInterfaceStyle { delegate?.containerThemeChanged() }
+    }
+
+    var theme: String { traitCollection.userInterfaceStyle == .dark ? "dark" : "light" }
+
+    func environment() -> IamRenderEnvironment {
+        var env = IamRenderEnvironment()
+        let size = position == .fullScreen ? view.bounds.size : card.bounds.size
+        env.viewportWidth = Int(size.width.rounded())
+        env.viewportHeight = Int((position == .fullScreen ? size.height : view.safeAreaLayoutGuide.layoutFrame.height).rounded())
+        if position == .fullScreen {
+            let i = view.safeAreaInsets
+            env.safeTop = Int(i.top.rounded()); env.safeRight = Int(i.right.rounded())
+            env.safeBottom = Int(i.bottom.rounded()); env.safeLeft = Int(i.left.rounded())
         }
+        // The keyboard counts as bottom inset where it covers the page: max(safe area, keyboard),
+        // as Android does with the IME (item 77).
+        let covered = keyboardOverlap()
+        env.safeBottom = max(env.safeBottom, Int(covered.rounded()))
+        env.fontScale = Double(UIFontMetrics.default.scaledValue(for: 17) / 17)
+        env.reduceMotion = UIAccessibility.isReduceMotionEnabled
+        env.theme = theme
+        env.dir = UIApplication.shared.userInterfaceLayoutDirection == .rightToLeft ? "rtl" : "ltr"
+        return env
+    }
+
+    /// Points of the page (the card; the whole view for full screen) under the keyboard.
+    private func keyboardOverlap() -> CGFloat {
+        guard let keyboardFrame, let window = view.window else { return 0 }
+        let keyboard = window.convert(keyboardFrame, from: window.screen.coordinateSpace)
+        let page = (position == .fullScreen ? view : card).convert(position == .fullScreen ? view.bounds : card.bounds, to: window)
+        return max(0, page.maxY - keyboard.minY)
+    }
+
+    private func pin(_ v: UIView, to other: UIView) {
+        NSLayoutConstraint.activate([
+            v.topAnchor.constraint(equalTo: other.topAnchor),
+            v.bottomAnchor.constraint(equalTo: other.bottomAnchor),
+            v.leadingAnchor.constraint(equalTo: other.leadingAnchor),
+            v.trailingAnchor.constraint(equalTo: other.trailingAnchor),
+        ])
     }
 }
 
-// MARK: - InAppContainerDelegate
+// MARK: - Presenter
 
-extension InAppPresenter: InAppContainerDelegate {
+/// Shows one message (master §8.6, §8.8): its own window, the HTML renderer, the action
+/// executor and the auto-dismiss timer. The window is attached at full size and invisible; the
+/// card appears only after `rendered` and the app's `willDisplay`.
+@MainActor
+final class IamPresenter: NSObject, IamDisplay, IamRenderListener, IamActionHost, IamContainerDelegate {
 
-    func container(_ vc: InAppContainerViewController, didDismissWithReason reason: InAppDismissReason) {
-        dismissContainer(vc, reason: reason)
+    private let message: IamMessage
+    /// Strong: the engine's relay lives only as long as this display needs it (item 68).
+    private let listener: IamPresenterListener
+    private let moreQueued: () -> Bool
+    private let language: String
+    private let effectsFactory: (IamPresenter) -> IamActionEffects
+
+    private var window: IamPassthroughWindow?
+    private weak var previousKeyWindow: UIWindow?
+    private var container: IamContainerViewController?
+    private var renderer: IamHtmlRenderer?
+    private var executor: IamActionExecutor?
+
+    private enum Phase { case idle, loading, showing, dismissing, gone }
+    private var phase = Phase.idle
+    private var displayed = false
+
+    // Auto-dismiss (item 58).
+    private var autoTimer: Timer?
+    private var autoRemaining: TimeInterval?
+    private var autoStartedAt: Date?
+    private var autoPausedForBackground = false
+    private var autoPausedForVoiceOver = false
+    /// A Safari view is up over the message (item 82).
+    private var overlayUp = false
+
+    private var observers: [NSObjectProtocol] = []
+
+    init(message: IamMessage, listener: IamPresenterListener, moreQueued: @escaping () -> Bool, language: String,
+         effectsFactory: @escaping (IamPresenter) -> IamActionEffects) {
+        self.message = message
+        self.listener = listener
+        self.moreQueued = moreQueued
+        self.language = language
+        self.effectsFactory = effectsFactory
     }
 
-    func container(_ vc: InAppContainerViewController, didClickAction actionId: String, url: String?) {
-        guard let message = vc.message else { return }
+    /// The window while the message is up and not closing (an IN_APP url opens above it).
+    var activeWindow: UIWindow? { phase == .showing ? window : nil }
 
-        // Reject unknown action IDs — only pre-defined actions are allowed (spec §4.4).
-        guard let action = message.actions?.first(where: { $0.id == actionId }) else {
-            AppPushService.log("IAM: rejected unknown action id '\(actionId)' for message \(message.id)", level: .warn)
-            return
+    @discardableResult
+    func show() -> Bool {
+        guard phase == .idle else { return false }
+        guard let scene = IamWindows.activeScene() else {
+            // Not a render failure: the engine puts it back and waits for a window (item 85).
+            phase = .gone
+            return false
         }
+        phase = .loading
+        let container = IamContainerViewController(message: message, host: IamWindows.topViewController())
+        container.delegate = self
+        self.container = container
 
-        let actionType  = action.type
-        // Use only the action's pre-defined URL; ignore any URL sent by the page (spec §4.4).
-        let resolvedURL = action.url
-        let customData  = action.data
+        let window = IamPassthroughWindow(windowScene: scene)
+        window.windowLevel = UIWindow.Level(rawValue: UIWindow.Level.alert.rawValue - 1)
+        window.backgroundColor = .clear
+        window.passesThroughOutsideCard = container.isBanner
+        window.rootViewController = container
+        // Attached so WebKit lays the page out at full size, but touches go to the app until
+        // the page has rendered (item 70).
+        window.isUserInteractionEnabled = false
+        window.isHidden = false
+        self.window = window
+        container.view.layoutIfNeeded()
 
-        // Send CLICK analytics event (bug 9 fix).
-        currentController?.notifyClick(messageId: message.id,
-                                       actionId:  actionId,
-                                       pageId:    action.pageId)
+        executor = IamActionExecutor(message: message, host: self, effects: effectsFactory(self))
+        let renderer = IamHtmlRenderer(listener: self)
+        self.renderer = renderer
+        let webView = renderer.render(html: message.html, env: container.environment(), language: language,
+                                      position: container.position.rawValue, isPreview: message.isPreview)
+        container.attach(webView)
+        observe()
+        return true
+    }
 
-        currentController?.listener?.iamDidClick(event: InAppClickEvent(
-            messageId:  message.id,
-            actionId:   actionId,
-            actionType: actionType,
-            url:        resolvedURL,
-            customData: customData
-        ))
-
-        if let urlString = resolvedURL, !urlString.isEmpty {
-            handleURL(urlString)
+    func dismiss(_ reason: InAppDismissReason) {
+        switch phase {
+        case .idle, .gone, .dismissing: return
+        case .loading:
+            // Never seen: no animation, no willDismiss.
+            teardown(reason)
+        case .showing:
+            phase = .dismissing
+            stopAutoDismiss()
+            // A Safari view opened over the message closes with it; it can't outlive the window.
+            closeOverlay(animated: true)
+            listener.onWillDismiss(message, reason: reason)
+            renderer?.setVisible(false)
+            container?.animateOut { [weak self] in self?.teardown(reason) }
         }
+    }
 
-        // Honor the action's close flag (spec §4.4).
-        if action.close ?? (actionType == .close) {
-            vc.triggerDismiss(reason: .closeButton)
+    private func teardown(_ reason: InAppDismissReason) {
+        guard phase != .gone else { return }
+        phase = .gone
+        stopAutoDismiss()
+        closeOverlay(animated: false)
+        observers.forEach(NotificationCenter.default.removeObserver)
+        observers.removeAll()
+        renderer?.dismiss(moreQueued: moreQueued())
+        renderer = nil
+        executor = nil
+        let wasKey = window?.isKeyWindow ?? false
+        window?.isHidden = true
+        window?.rootViewController = nil
+        window = nil
+        container?.detach()
+        container = nil
+        if wasKey { previousKeyWindow?.makeKey() }
+        listener.onDismissed(message, reason: reason, wasDisplayed: displayed)
+    }
+
+    // MARK: IamRenderListener
+
+    func onRendered(height: Int, pageId: String?) {
+        guard phase == .loading, let container, let window else { return }
+        container.setContentHeight(height, animated: false)
+        guard listener.onWillDisplay(message) else {
+            // Only a real preventDefault skips it for the session: if willDisplay also dismissed
+            // it (paused, consent), that dismiss already ended it (item 81).
+            guard phase == .loading else { return }
+            listener.onPrevented(message)
+            return teardown(.system)
         }
+        // The app's willDisplay may have paused IAM or withdrawn consent, which dismisses this
+        // display: then it was never seen and must not be counted (item 81).
+        guard phase == .loading, self.window === window else { return }
+        phase = .showing
+        window.isUserInteractionEnabled = true
+        container.prepareReveal()
+        if container.blocksApp {
+            previousKeyWindow = window.windowScene?.windows.first { $0.isKeyWindow }
+            window.makeKey()
+        }
+        renderer?.updateInsets(container.environment())
+        // Counted at reveal, before any tap or page view can be reported (item 76).
+        displayed = true
+        listener.onDisplayed(message, timeToVisibleMs: renderer?.timeToVisibleMs)
+        // didDisplay may dismiss it straight away: no page view and no in-animation then.
+        guard phase == .showing else { return }
+        // The first page is the one `rendered` names; no guessing (item 78).
+        if let pageId { listener.onPageView(message, pageId: pageId) }
+        container.animateIn { [weak self] in
+            guard let self, self.phase == .showing else { return }
+            self.startAutoDismiss()
+        }
+    }
+
+    func onResize(height: Int) {
+        guard phase == .showing || phase == .loading else { return }
+        container?.setContentHeight(height, animated: phase == .showing)
+    }
+
+    func onAction(actionId: String, pageId: String?) {
+        guard phase == .showing else { return }
+        executor?.onAction(actionId, pageId: pageId)
+    }
+
+    func onPageView(pageId: String) {
+        guard phase == .showing else { return }
+        listener.onPageView(message, pageId: pageId)
+    }
+
+    func onCloseRequested() {
+        dismiss(.closeButton)
+    }
+
+    func onRenderFailed(_ failure: IamRenderFailure, detail: String) {
+        guard phase != .gone else { return }
+        listener.onError(message, code: failure.errorCode, detail: "render failed (\(failure.rawValue)): \(detail)")
+        teardown(.system)
+    }
+
+    // MARK: IamActionHost
+
+    var isBusy: Bool { phase != .showing }
+    func startDismiss(_ reason: InAppDismissReason) { dismiss(reason) }
+    func goToPage(_ pageId: String) { renderer?.goToPage(pageId) }
+    func nextPage() { renderer?.nextPage() }
+    func recordClick(_ result: InAppClickResult) { listener.onClickRecorded(message, result) }
+    func notifyClick(_ result: InAppClickResult) { listener.onClick(message, result) }
+    func reportError(_ code: PushError.Code, _ text: String) { listener.onError(message, code: code, detail: text) }
+
+    // MARK: IamContainerDelegate
+
+    func containerRequestedDismiss(_ reason: InAppDismissReason) {
+        guard phase == .showing else { return }
+        dismiss(reason)
+    }
+
+    /// Backstop for item 82: if Safari went without its delegate saying so, the overlay is down
+    /// once nothing is presented on the container any more.
+    func containerDidAppear() {
+        if overlayUp && container?.presentedViewController == nil { overlayChanged(isUp: false) }
+    }
+
+    func containerEnvironmentChanged() {
+        guard let container, phase == .showing || phase == .loading else { return }
+        renderer?.updateInsets(container.environment())
+    }
+
+    func containerThemeChanged() {
+        guard let container else { return }
+        renderer?.setTheme(container.theme)
+    }
+
+    // MARK: Auto-dismiss
+
+    private func startAutoDismiss() {
+        guard let seconds = message.style.autoDismissSeconds, autoRemaining == nil else { return }
+        autoRemaining = TimeInterval(seconds)
+        resumeAutoDismiss()
+    }
+
+    private func resumeAutoDismiss() {
+        guard let remaining = autoRemaining, autoTimer == nil, phase == .showing,
+              !autoPausedForBackground, !autoPausedForVoiceOver, !overlayStillUp else { return }
+        autoStartedAt = Date()
+        autoTimer = Timer.scheduledTimer(withTimeInterval: max(0, remaining), repeats: false) { [weak self] _ in
+            MainActor.assumeIsolated {
+                self?.autoTimer = nil
+                self?.dismiss(.auto)
+            }
+        }
+    }
+
+    /// A Safari view opened over the message (true) or went away (false). While it is up the
+    /// auto-dismiss timer holds and VoiceOver may leave the message for it (item 82).
+    func overlayChanged(isUp: Bool) {
+        guard phase == .showing, overlayUp != isUp else { overlayUp = isUp; return }
+        overlayUp = isUp
+        container?.setAccessibilityModal(isUp ? false : (container?.blocksApp ?? false))
+        if isUp { pauseAutoDismiss() } else { resumeAutoDismiss() }
+    }
+
+    /// Also checked when the timer would resume: a Safari view that went without telling us
+    /// must not hold auto-dismiss forever.
+    private var overlayStillUp: Bool {
+        if overlayUp && container?.presentedViewController == nil { overlayUp = false }
+        return overlayUp
+    }
+
+    private func closeOverlay(animated: Bool) {
+        guard overlayUp || container?.presentedViewController != nil else { return }
+        overlayUp = false
+        container?.presentedViewController?.dismiss(animated: animated)
+    }
+
+    private func pauseAutoDismiss() {
+        guard let timer = autoTimer else { return }
+        timer.invalidate()
+        autoTimer = nil
+        if let started = autoStartedAt, let remaining = autoRemaining {
+            autoRemaining = max(0, remaining - Date().timeIntervalSince(started))
+        }
+        autoStartedAt = nil
+    }
+
+    private func stopAutoDismiss() {
+        autoTimer?.invalidate()
+        autoTimer = nil
+    }
+
+    private func observe() {
+        let center = NotificationCenter.default
+        observers.append(center.addObserver(forName: UIApplication.didEnterBackgroundNotification, object: nil, queue: .main) { [weak self] _ in
+            MainActor.assumeIsolated {
+                guard let self else { return }
+                self.renderer?.setVisible(false)
+                self.autoPausedForBackground = true
+                self.pauseAutoDismiss()
+            }
+        })
+        observers.append(center.addObserver(forName: UIApplication.willEnterForegroundNotification, object: nil, queue: .main) { [weak self] _ in
+            MainActor.assumeIsolated {
+                guard let self else { return }
+                self.renderer?.setVisible(true)
+                // Only a timer that was paused resumes: never a second one.
+                if self.autoPausedForBackground {
+                    self.autoPausedForBackground = false
+                    self.resumeAutoDismiss()
+                }
+            }
+        })
+        // Keyboard moves change what the page can use (item 51).
+        observers.append(center.addObserver(forName: UIResponder.keyboardDidChangeFrameNotification, object: nil, queue: .main) { [weak self] _ in
+            MainActor.assumeIsolated { self?.containerEnvironmentChanged() }
+        })
+        observers.append(center.addObserver(forName: UIAccessibility.elementFocusedNotification, object: nil, queue: .main) { [weak self] note in
+            nonisolated(unsafe) let focused = note.userInfo?[UIAccessibility.focusedElementUserInfoKey]
+            MainActor.assumeIsolated {
+                guard let self, let card = self.container?.card else { return }
+                let inside = Self.isElement(focused, inside: card)
+                if inside && !self.autoPausedForVoiceOver {
+                    self.autoPausedForVoiceOver = true
+                    self.pauseAutoDismiss()
+                } else if !inside && self.autoPausedForVoiceOver {
+                    self.autoPausedForVoiceOver = false
+                    self.resumeAutoDismiss()
+                }
+            }
+        })
+    }
+
+    private static func isElement(_ element: Any?, inside view: UIView) -> Bool {
+        var current: Any? = element
+        for _ in 0..<32 {
+            if let v = current as? UIView { return v.isDescendant(of: view) }
+            if let e = current as? UIAccessibilityElement { current = e.accessibilityContainer; continue }
+            if let o = current as? NSObject, o.responds(to: NSSelectorFromString("accessibilityContainer")) {
+                current = o.value(forKey: "accessibilityContainer")
+                continue
+            }
+            return false
+        }
+        return false
     }
 }

@@ -137,15 +137,15 @@ enum AppsOnAirSubscriptionAPI {
         var request = URLRequest(url: url)
         request.httpMethod = "POST"
         request.timeoutInterval = 20
-        request.setValue("application/json",                              forHTTPHeaderField: "Content-Type")
-        request.setValue(AppPushService.shared._appId,                    forHTTPHeaderField: "X-App-Id")
-        request.setValue(AppsOnAirDeviceInfo.sdkVersion,                  forHTTPHeaderField: "X-SDK-Version")
-        request.setValue("ios",                                           forHTTPHeaderField: "X-Platform")
-        request.setValue("\(InAppEligibility.sdkBridgeVersion)",          forHTTPHeaderField: "X-Iam-Bridge-Version")
+        request.setValue("application/json",             forHTTPHeaderField: "Content-Type")
+        request.setValue(AppPushService.shared._appId,    forHTTPHeaderField: "X-App-Id")
+        request.setValue(AppsOnAirDeviceInfo.sdkVersion, forHTTPHeaderField: "X-SDK-Version")
+        request.setValue("ios",                          forHTTPHeaderField: "X-Platform")
+        request.setValue(AppsOnAirIamBridge.headerValue, forHTTPHeaderField: AppsOnAirIamBridge.headerName)
         request.httpBody = httpBody
 
         print("[AppsOnAirSubscriptionAPI] → POST \(url.absoluteString)")
-        print("[AppsOnAirSubscriptionAPI]   X-App-Id=\(AppPushService.shared._appId) X-SDK-Version=\(AppsOnAirDeviceInfo.sdkVersion) X-Platform=ios X-Iam-Bridge-Version=\(InAppEligibility.sdkBridgeVersion)")
+        print("[AppsOnAirSubscriptionAPI]   X-App-Id=\(AppPushService.shared._appId) X-SDK-Version=\(AppsOnAirDeviceInfo.sdkVersion) X-Platform=ios")
         print("[AppsOnAirSubscriptionAPI]   body=\(String(data: httpBody, encoding: .utf8) ?? "<non-utf8>")")
 
         URLSession.shared.dataTask(with: request) { data, response, error in
@@ -197,6 +197,7 @@ enum AppsOnAirSubscriptionAPI {
         request.setValue(AppPushService.shared._appId,    forHTTPHeaderField: "X-App-Id")
         request.setValue(AppsOnAirDeviceInfo.sdkVersion, forHTTPHeaderField: "X-SDK-Version")
         request.setValue("ios",                          forHTTPHeaderField: "X-Platform")
+        request.setValue(AppsOnAirIamBridge.headerValue, forHTTPHeaderField: AppsOnAirIamBridge.headerName)
         request.httpBody = httpBody
 
         print("[AppsOnAirSubscriptionAPI] → PATCH \(url.absoluteString)")
@@ -257,6 +258,7 @@ enum AppsOnAirSubscriptionAPI {
         request.setValue(AppPushService.shared._appId,    forHTTPHeaderField: "X-App-Id")
         request.setValue(AppsOnAirDeviceInfo.sdkVersion, forHTTPHeaderField: "X-SDK-Version")
         request.setValue("ios",                          forHTTPHeaderField: "X-Platform")
+        request.setValue(AppsOnAirIamBridge.headerValue, forHTTPHeaderField: AppsOnAirIamBridge.headerName)
         request.httpBody = httpBody
 
         print("[AppsOnAirSubscriptionAPI] → PATCH \(url.absoluteString) (token rotation)")
@@ -313,6 +315,7 @@ enum AppsOnAirSubscriptionAPI {
         request.setValue(AppPushService.shared._appId,    forHTTPHeaderField: "X-App-Id")
         request.setValue(AppsOnAirDeviceInfo.sdkVersion, forHTTPHeaderField: "X-SDK-Version")
         request.setValue("ios",                          forHTTPHeaderField: "X-Platform")
+        request.setValue(AppsOnAirIamBridge.headerValue, forHTTPHeaderField: AppsOnAirIamBridge.headerName)
         request.httpBody = httpBody
 
         print("[AppsOnAirSubscriptionAPI] → PATCH \(url.absoluteString) (external_id)")
@@ -362,6 +365,7 @@ enum AppsOnAirSubscriptionAPI {
         request.setValue(AppPushService.shared._appId,    forHTTPHeaderField: "X-App-Id")
         request.setValue(AppsOnAirDeviceInfo.sdkVersion, forHTTPHeaderField: "X-SDK-Version")
         request.setValue("ios",                          forHTTPHeaderField: "X-Platform")
+        request.setValue(AppsOnAirIamBridge.headerValue, forHTTPHeaderField: AppsOnAirIamBridge.headerName)
 
         print("[AppsOnAirSubscriptionAPI] → POST \(url.absoluteString) (\(action))")
         print("[AppsOnAirSubscriptionAPI]   X-App-Id=\(AppPushService.shared._appId) X-SDK-Version=\(AppsOnAirDeviceInfo.sdkVersion) X-Platform=ios")
@@ -420,6 +424,7 @@ enum AppsOnAirSubscriptionAPI {
         request.setValue(AppPushService.shared._appId,    forHTTPHeaderField: "X-App-Id")
         request.setValue(AppsOnAirDeviceInfo.sdkVersion, forHTTPHeaderField: "X-SDK-Version")
         request.setValue("ios",                          forHTTPHeaderField: "X-Platform")
+        request.setValue(AppsOnAirIamBridge.headerValue, forHTTPHeaderField: AppsOnAirIamBridge.headerName)
         request.httpBody = httpBody
 
         print("[AppsOnAirSubscriptionAPI] → POST \(url.absoluteString) (tags)")
@@ -479,6 +484,7 @@ enum AppsOnAirSubscriptionAPI {
         request.setValue(AppPushService.shared._appId,    forHTTPHeaderField: "X-App-Id")
         request.setValue(AppsOnAirDeviceInfo.sdkVersion, forHTTPHeaderField: "X-SDK-Version")
         request.setValue("ios",                          forHTTPHeaderField: "X-Platform")
+        request.setValue(AppsOnAirIamBridge.headerValue, forHTTPHeaderField: AppsOnAirIamBridge.headerName)
         request.httpBody = httpBody
 
         print("[AppsOnAirSubscriptionAPI] → POST \(url.absoluteString) (tags/remove)")
@@ -524,6 +530,7 @@ enum AppsOnAirSubscriptionAPI {
         request.setValue(AppPushService.shared._appId,    forHTTPHeaderField: "X-App-Id")
         request.setValue(AppsOnAirDeviceInfo.sdkVersion, forHTTPHeaderField: "X-SDK-Version")
         request.setValue("ios",                          forHTTPHeaderField: "X-Platform")
+        request.setValue(AppsOnAirIamBridge.headerValue, forHTTPHeaderField: AppsOnAirIamBridge.headerName)
 
         print("[AppsOnAirSubscriptionAPI] → GET \(url.absoluteString) (tags)")
         print("[AppsOnAirSubscriptionAPI]   X-App-Id=\(AppPushService.shared._appId) X-SDK-Version=\(AppsOnAirDeviceInfo.sdkVersion) X-Platform=ios")
@@ -581,6 +588,7 @@ enum AppsOnAirSubscriptionAPI {
         request.setValue(AppPushService.shared._appId,    forHTTPHeaderField: "X-App-Id")
         request.setValue(AppsOnAirDeviceInfo.sdkVersion, forHTTPHeaderField: "X-SDK-Version")
         request.setValue("ios",                          forHTTPHeaderField: "X-Platform")
+        request.setValue(AppsOnAirIamBridge.headerValue, forHTTPHeaderField: AppsOnAirIamBridge.headerName)
         request.httpBody = httpBody
 
         print("[AppsOnAirSubscriptionAPI] → PATCH \(url.absoluteString) (language)")
@@ -626,6 +634,7 @@ enum AppsOnAirSubscriptionAPI {
         request.setValue(AppPushService.shared._appId,    forHTTPHeaderField: "X-App-Id")
         request.setValue(AppsOnAirDeviceInfo.sdkVersion, forHTTPHeaderField: "X-SDK-Version")
         request.setValue("ios",                          forHTTPHeaderField: "X-Platform")
+        request.setValue(AppsOnAirIamBridge.headerValue, forHTTPHeaderField: AppsOnAirIamBridge.headerName)
 
         print("[AppsOnAirSubscriptionAPI] → DELETE \(url.absoluteString)")
         print("[AppsOnAirSubscriptionAPI]   X-App-Id=\(AppPushService.shared._appId) X-SDK-Version=\(AppsOnAirDeviceInfo.sdkVersion) X-Platform=ios")
@@ -679,6 +688,7 @@ enum AppsOnAirSubscriptionAPI {
         request.setValue(AppPushService.shared._appId,    forHTTPHeaderField: "X-App-Id")
         request.setValue(AppsOnAirDeviceInfo.sdkVersion, forHTTPHeaderField: "X-SDK-Version")
         request.setValue("ios",                          forHTTPHeaderField: "X-Platform")
+        request.setValue(AppsOnAirIamBridge.headerValue, forHTTPHeaderField: AppsOnAirIamBridge.headerName)
         request.httpBody = httpBody
 
         print("[AppsOnAirSubscriptionAPI] → PATCH \(url.absoluteString) (email)")
@@ -738,6 +748,7 @@ enum AppsOnAirSubscriptionAPI {
         request.setValue(AppPushService.shared._appId,    forHTTPHeaderField: "X-App-Id")
         request.setValue(AppsOnAirDeviceInfo.sdkVersion, forHTTPHeaderField: "X-SDK-Version")
         request.setValue("ios",                          forHTTPHeaderField: "X-Platform")
+        request.setValue(AppsOnAirIamBridge.headerValue, forHTTPHeaderField: AppsOnAirIamBridge.headerName)
         request.httpBody = httpBody
 
         print("[AppsOnAirSubscriptionAPI] → POST \(url.absoluteString) (alias)")
@@ -797,6 +808,7 @@ enum AppsOnAirSubscriptionAPI {
         request.setValue(AppPushService.shared._appId,    forHTTPHeaderField: "X-App-Id")
         request.setValue(AppsOnAirDeviceInfo.sdkVersion, forHTTPHeaderField: "X-SDK-Version")
         request.setValue("ios",                          forHTTPHeaderField: "X-Platform")
+        request.setValue(AppsOnAirIamBridge.headerValue, forHTTPHeaderField: AppsOnAirIamBridge.headerName)
         request.httpBody = httpBody
 
         print("[AppsOnAirSubscriptionAPI] → POST \(url.absoluteString) (alias/remove)")
@@ -842,6 +854,7 @@ enum AppsOnAirSubscriptionAPI {
         request.setValue(AppPushService.shared._appId,    forHTTPHeaderField: "X-App-Id")
         request.setValue(AppsOnAirDeviceInfo.sdkVersion, forHTTPHeaderField: "X-SDK-Version")
         request.setValue("ios",                          forHTTPHeaderField: "X-Platform")
+        request.setValue(AppsOnAirIamBridge.headerValue, forHTTPHeaderField: AppsOnAirIamBridge.headerName)
 
         print("[AppsOnAirSubscriptionAPI] → GET \(url.absoluteString) (alias)")
         print("[AppsOnAirSubscriptionAPI]   X-App-Id=\(AppPushService.shared._appId) X-SDK-Version=\(AppsOnAirDeviceInfo.sdkVersion) X-Platform=ios")

@@ -151,6 +151,8 @@ extension AppPushService {
             // Match the backend subscription — PATCH /v1/subscriptions/<id>/language,
             // gated on connectivity.
             AppPushService.syncLanguageIfReady(reason: .languageSet)
+            // In-app messages follow the override (M36).
+            IamRuntime.shared.onLanguageChanged(code)
         }
 
         /// The current language code sent to the backend.
@@ -278,6 +280,8 @@ extension AppPushService {
         // MARK: - Private persistence helpers
 
         private static func persistTags() {
+            // A response that was in flight during this edit must not overwrite it (item 13).
+            AppPushService.shared.tagEdits += 1
             if let data = try? JSONEncoder().encode(AppPushService.shared.tags) {
                 UserDefaults.standard.set(data, forKey: "com.appsonair.push.tags")
             }

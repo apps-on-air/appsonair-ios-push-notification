@@ -74,6 +74,7 @@ enum AppsOnAirSessionAPI {
         request.setValue(AppPushService.shared._appId,    forHTTPHeaderField: "X-App-Id")
         request.setValue(AppsOnAirDeviceInfo.sdkVersion,  forHTTPHeaderField: "X-SDK-Version")
         request.setValue("ios",                           forHTTPHeaderField: "X-Platform")
+        request.setValue(AppsOnAirIamBridge.headerValue, forHTTPHeaderField: AppsOnAirIamBridge.headerName)
         request.httpBody = httpBody
 
         AppPushService.log("SessionAPI: POST /v1/sessions subscriptionId=\(subscriptionId)", level: .debug)
@@ -138,6 +139,7 @@ enum AppsOnAirSessionAPI {
         request.setValue(AppPushService.shared._appId,    forHTTPHeaderField: "X-App-Id")
         request.setValue(AppsOnAirDeviceInfo.sdkVersion,  forHTTPHeaderField: "X-SDK-Version")
         request.setValue("ios",                           forHTTPHeaderField: "X-Platform")
+        request.setValue(AppsOnAirIamBridge.headerValue, forHTTPHeaderField: AppsOnAirIamBridge.headerName)
         request.httpBody = httpBody
 
         AppPushService.log(

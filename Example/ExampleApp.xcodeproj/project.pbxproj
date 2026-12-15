@@ -7,8 +7,10 @@
 	objects = {
 
 /* Begin PBXBuildFile section */
+		216FF59F01F93A1D42CEFBAF /* Pods_ExampleApp.framework in Frameworks */ = {isa = PBXBuildFile; fileRef = CDB2EDB26576ADBAA0A8E844 /* Pods_ExampleApp.framework */; };
 		36D099223073AADC00E7ECDD /* pop.wav in Resources */ = {isa = PBXBuildFile; fileRef = 36D099213073AADC00E7ECDD /* pop.wav */; };
 		36D099243073AADC00E7ECDD /* pop.wav in Resources */ = {isa = PBXBuildFile; fileRef = 36D099213073AADC00E7ECDD /* pop.wav */; };
+		4E147A42312FB1BAAA207970 /* Pods_AppsonairNotificationServiceExtension.framework in Frameworks */ = {isa = PBXBuildFile; fileRef = E347B3B8A79197B25EA75701 /* Pods_AppsonairNotificationServiceExtension.framework */; };
 		AABB0004AABB0004AABB0004 /* AppsOnAir-AppPush-ServiceExt in Frameworks */ = {isa = PBXBuildFile; productRef = AABB0002AABB0002AABB0002 /* AppsOnAir-AppPush-ServiceExt */; };
 		AABB0005AABB0005AABB0005 /* AppsOnAir-AppPush-ContentExt in Frameworks */ = {isa = PBXBuildFile; productRef = AABB0003AABB0003AABB0003 /* AppsOnAir-AppPush-ContentExt */; };
 		AABB0007AABB0007AABB0007 /* AppsOnAir-AppPush in Frameworks */ = {isa = PBXBuildFile; productRef = AABB0006AABB0006AABB0006 /* AppsOnAir-AppPush */; };
@@ -16,6 +18,7 @@
 		D7D41C1F30640C2C00CF0034 /* UserNotifications.framework in Frameworks */ = {isa = PBXBuildFile; fileRef = D7D41C1E30640C2C00CF0034 /* UserNotifications.framework */; };
 		D7D41C2130640C2C00CF0034 /* UserNotificationsUI.framework in Frameworks */ = {isa = PBXBuildFile; fileRef = D7D41C2030640C2C00CF0034 /* UserNotificationsUI.framework */; };
 		D7D41C2B30640C2C00CF0034 /* AppsonairNotificationContentExtension.appex in Embed Foundation Extensions */ = {isa = PBXBuildFile; fileRef = D7D41C1D30640C2C00CF0034 /* AppsonairNotificationContentExtension.appex */; settings = {ATTRIBUTES = (RemoveHeadersOnCopy, ); }; };
+		F96D726FE7A1EDE7C287B446 /* Pods_AppsonairNotificationContentExtension.framework in Frameworks */ = {isa = PBXBuildFile; fileRef = 00AE51998893E2F4E9609F40 /* Pods_AppsonairNotificationContentExtension.framework */; };
 /* End PBXBuildFile section */
 
 /* Begin PBXContainerItemProxy section */
@@ -51,16 +54,25 @@
 /* End PBXCopyFilesBuildPhase section */
 
 /* Begin PBXFileReference section */
+		002ACF591803D21ECFF3267C /* Pods-AppsonairNotificationServiceExtension.debug.xcconfig */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = text.xcconfig; name = "Pods-AppsonairNotificationServiceExtension.debug.xcconfig"; path = "Target Support Files/Pods-AppsonairNotificationServiceExtension/Pods-AppsonairNotificationServiceExtension.debug.xcconfig"; sourceTree = "<group>"; };
+		00AE51998893E2F4E9609F40 /* Pods_AppsonairNotificationContentExtension.framework */ = {isa = PBXFileReference; explicitFileType = wrapper.framework; includeInIndex = 0; path = Pods_AppsonairNotificationContentExtension.framework; sourceTree = BUILT_PRODUCTS_DIR; };
+		22CACAB3F1C93A7F4D072D59 /* Pods-AppsonairNotificationContentExtension.release.xcconfig */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = text.xcconfig; name = "Pods-AppsonairNotificationContentExtension.release.xcconfig"; path = "Target Support Files/Pods-AppsonairNotificationContentExtension/Pods-AppsonairNotificationContentExtension.release.xcconfig"; sourceTree = "<group>"; };
 		36D099213073AADC00E7ECDD /* pop.wav */ = {isa = PBXFileReference; lastKnownFileType = audio.wav; path = pop.wav; sourceTree = "<group>"; };
+		5BB279D4CBB943354879130F /* Pods-AppsonairNotificationServiceExtension.release.xcconfig */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = text.xcconfig; name = "Pods-AppsonairNotificationServiceExtension.release.xcconfig"; path = "Target Support Files/Pods-AppsonairNotificationServiceExtension/Pods-AppsonairNotificationServiceExtension.release.xcconfig"; sourceTree = "<group>"; };
+		AA7DEC8A0DA3E29B83C8D01E /* Pods-ExampleApp.release.xcconfig */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = text.xcconfig; name = "Pods-ExampleApp.release.xcconfig"; path = "Target Support Files/Pods-ExampleApp/Pods-ExampleApp.release.xcconfig"; sourceTree = "<group>"; };
+		B54849C7465531DA6AE4BCB1 /* Pods-ExampleApp.debug.xcconfig */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = text.xcconfig; name = "Pods-ExampleApp.debug.xcconfig"; path = "Target Support Files/Pods-ExampleApp/Pods-ExampleApp.debug.xcconfig"; sourceTree = "<group>"; };
+		CDB2EDB26576ADBAA0A8E844 /* Pods_ExampleApp.framework */ = {isa = PBXFileReference; explicitFileType = wrapper.framework; includeInIndex = 0; path = Pods_ExampleApp.framework; sourceTree = BUILT_PRODUCTS_DIR; };
 		D740C321302B3B7800EC3287 /* ExampleApp.app */ = {isa = PBXFileReference; explicitFileType = wrapper.application; includeInIndex = 0; path = ExampleApp.app; sourceTree = BUILT_PRODUCTS_DIR; };
 		D75CBC66304ADCE5006207AD /* AppsonairNotificationServiceExtension.appex */ = {isa = PBXFileReference; explicitFileType = "wrapper.app-extension"; includeInIndex = 0; path = AppsonairNotificationServiceExtension.appex; sourceTree = BUILT_PRODUCTS_DIR; };
 		D7D41C1D30640C2C00CF0034 /* AppsonairNotificationContentExtension.appex */ = {isa = PBXFileReference; explicitFileType = "wrapper.app-extension"; includeInIndex = 0; path = AppsonairNotificationContentExtension.appex; sourceTree = BUILT_PRODUCTS_DIR; };
 		D7D41C1E30640C2C00CF0034 /* UserNotifications.framework */ = {isa = PBXFileReference; lastKnownFileType = wrapper.framework; name = UserNotifications.framework; path = System/Library/Frameworks/UserNotifications.framework; sourceTree = SDKROOT; };
 		D7D41C2030640C2C00CF0034 /* UserNotificationsUI.framework */ = {isa = PBXFileReference; lastKnownFileType = wrapper.framework; name = UserNotificationsUI.framework; path = System/Library/Frameworks/UserNotificationsUI.framework; sourceTree = SDKROOT; };
+		DBCC72EA36685A461AA59C7E /* Pods-AppsonairNotificationContentExtension.debug.xcconfig */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = text.xcconfig; name = "Pods-AppsonairNotificationContentExtension.debug.xcconfig"; path = "Target Support Files/Pods-AppsonairNotificationContentExtension/Pods-AppsonairNotificationContentExtension.debug.xcconfig"; sourceTree = "<group>"; };
+		E347B3B8A79197B25EA75701 /* Pods_AppsonairNotificationServiceExtension.framework */ = {isa = PBXFileReference; explicitFileType = wrapper.framework; includeInIndex = 0; path = Pods_AppsonairNotificationServiceExtension.framework; sourceTree = BUILT_PRODUCTS_DIR; };
 /* End PBXFileReference section */
 
 /* Begin PBXFileSystemSynchronizedBuildFileExceptionSet section */
-		D75CBC5D304AAB5D006207AD /* Exceptions for "tmdb" folder in "tmdb" target */ = {
+		D75CBC5D304AAB5D006207AD /* Exceptions for "ExampleApp" folder in "ExampleApp" target */ = {
 			isa = PBXFileSystemSynchronizedBuildFileExceptionSet;
 			membershipExceptions = (
 				Info.plist,
@@ -87,7 +99,7 @@
 		D740C323302B3B7800EC3287 /* ExampleApp */ = {
 			isa = PBXFileSystemSynchronizedRootGroup;
 			exceptions = (
-				D75CBC5D304AAB5D006207AD /* Exceptions for "tmdb" folder in "tmdb" target */,
+				D75CBC5D304AAB5D006207AD /* Exceptions for "ExampleApp" folder in "ExampleApp" target */,
 			);
 			path = ExampleApp;
 			sourceTree = "<group>";
@@ -116,6 +128,7 @@
 			buildActionMask = 2147483647;
 			files = (
 				AABB0007AABB0007AABB0007 /* AppsOnAir-AppPush in Frameworks */,
+				216FF59F01F93A1D42CEFBAF /* Pods_ExampleApp.framework in Frameworks */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
@@ -124,6 +137,7 @@
 			buildActionMask = 2147483647;
 			files = (
 				AABB0004AABB0004AABB0004 /* AppsOnAir-AppPush-ServiceExt in Frameworks */,
+				4E147A42312FB1BAAA207970 /* Pods_AppsonairNotificationServiceExtension.framework in Frameworks */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
@@ -134,6 +148,7 @@
 				D7D41C2130640C2C00CF0034 /* UserNotificationsUI.framework in Frameworks */,
 				D7D41C1F30640C2C00CF0034 /* UserNotifications.framework in Frameworks */,
 				AABB0005AABB0005AABB0005 /* AppsOnAir-AppPush-ContentExt in Frameworks */,
+				F96D726FE7A1EDE7C287B446 /* Pods_AppsonairNotificationContentExtension.framework in Frameworks */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
@@ -145,8 +160,25 @@
 			children = (
 				D7D41C1E30640C2C00CF0034 /* UserNotifications.framework */,
 				D7D41C2030640C2C00CF0034 /* UserNotificationsUI.framework */,
+				00AE51998893E2F4E9609F40 /* Pods_AppsonairNotificationContentExtension.framework */,
+				E347B3B8A79197B25EA75701 /* Pods_AppsonairNotificationServiceExtension.framework */,
+				CDB2EDB26576ADBAA0A8E844 /* Pods_ExampleApp.framework */,
 			);
 			name = Frameworks;
+			sourceTree = "<group>";
+		};
+		88BBE4BCEF6BAA85585A4910 /* Pods */ = {
+			isa = PBXGroup;
+			children = (
+				DBCC72EA36685A461AA59C7E /* Pods-AppsonairNotificationContentExtension.debug.xcconfig */,
+				22CACAB3F1C93A7F4D072D59 /* Pods-AppsonairNotificationContentExtension.release.xcconfig */,
+				002ACF591803D21ECFF3267C /* Pods-AppsonairNotificationServiceExtension.debug.xcconfig */,
+				5BB279D4CBB943354879130F /* Pods-AppsonairNotificationServiceExtension.release.xcconfig */,
+				B54849C7465531DA6AE4BCB1 /* Pods-ExampleApp.debug.xcconfig */,
+				AA7DEC8A0DA3E29B83C8D01E /* Pods-ExampleApp.release.xcconfig */,
+			);
+			name = Pods;
+			path = Pods;
 			sourceTree = "<group>";
 		};
 		D740C318302B3B7800EC3287 = {
@@ -158,6 +190,7 @@
 				D7D41C2230640C2C00CF0034 /* AppsonairNotificationContentExtension */,
 				D740C322302B3B7800EC3287 /* Products */,
 				4DF079795287E6CEA38136C1 /* Frameworks */,
+				88BBE4BCEF6BAA85585A4910 /* Pods */,
 			);
 			sourceTree = "<group>";
 		};
@@ -178,10 +211,12 @@
 			isa = PBXNativeTarget;
 			buildConfigurationList = D740C32C302B3B7A00EC3287 /* Build configuration list for PBXNativeTarget "ExampleApp" */;
 			buildPhases = (
+				9260A048FACE259017876B06 /* [CP] Check Pods Manifest.lock */,
 				D740C31D302B3B7800EC3287 /* Sources */,
 				D740C31E302B3B7800EC3287 /* Frameworks */,
 				D740C31F302B3B7800EC3287 /* Resources */,
 				D75CBC72304ADCE5006207AD /* Embed Foundation Extensions */,
+				9959D701561AC0A43B5467B4 /* [CP] Embed Pods Frameworks */,
 			);
 			buildRules = (
 			);
@@ -204,6 +239,7 @@
 			isa = PBXNativeTarget;
 			buildConfigurationList = D75CBC6E304ADCE5006207AD /* Build configuration list for PBXNativeTarget "AppsonairNotificationServiceExtension" */;
 			buildPhases = (
+				BED57C727C9EFD7488FA79DD /* [CP] Check Pods Manifest.lock */,
 				D75CBC62304ADCE5006207AD /* Sources */,
 				D75CBC63304ADCE5006207AD /* Frameworks */,
 				D75CBC64304ADCE5006207AD /* Resources */,
@@ -227,6 +263,7 @@
 			isa = PBXNativeTarget;
 			buildConfigurationList = D7D41C2C30640C2C00CF0034 /* Build configuration list for PBXNativeTarget "AppsonairNotificationContentExtension" */;
 			buildPhases = (
+				D000F572D76DCD8FA2121BD3 /* [CP] Check Pods Manifest.lock */,
 				D7D41C1930640C2C00CF0034 /* Sources */,
 				D7D41C1A30640C2C00CF0034 /* Frameworks */,
 				D7D41C1B30640C2C00CF0034 /* Resources */,
@@ -276,11 +313,11 @@
 			);
 			mainGroup = D740C318302B3B7800EC3287;
 			minimizedProjectReferenceProxies = 1;
-			preferredProjectObjectVersion = 77;
-			productRefGroup = D740C322302B3B7800EC3287 /* Products */;
 			packageReferences = (
 				AABB0001AABB0001AABB0001 /* XCLocalSwiftPackageReference ".." */,
 			);
+			preferredProjectObjectVersion = 77;
+			productRefGroup = D740C322302B3B7800EC3287 /* Products */;
 			projectDirPath = "";
 			projectRoot = "";
 			targets = (
@@ -316,6 +353,92 @@
 			runOnlyForDeploymentPostprocessing = 0;
 		};
 /* End PBXResourcesBuildPhase section */
+
+/* Begin PBXShellScriptBuildPhase section */
+		9260A048FACE259017876B06 /* [CP] Check Pods Manifest.lock */ = {
+			isa = PBXShellScriptBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+			);
+			inputFileListPaths = (
+			);
+			inputPaths = (
+				"${PODS_PODFILE_DIR_PATH}/Podfile.lock",
+				"${PODS_ROOT}/Manifest.lock",
+			);
+			name = "[CP] Check Pods Manifest.lock";
+			outputFileListPaths = (
+			);
+			outputPaths = (
+				"$(DERIVED_FILE_DIR)/Pods-ExampleApp-checkManifestLockResult.txt",
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+			shellPath = /bin/sh;
+			shellScript = "diff \"${PODS_PODFILE_DIR_PATH}/Podfile.lock\" \"${PODS_ROOT}/Manifest.lock\" > /dev/null\nif [ $? != 0 ] ; then\n    # print error to STDERR\n    echo \"error: The sandbox is not in sync with the Podfile.lock. Run 'pod install' or update your CocoaPods installation.\" >&2\n    exit 1\nfi\n# This output is used by Xcode 'outputs' to avoid re-running this script phase.\necho \"SUCCESS\" > \"${SCRIPT_OUTPUT_FILE_0}\"\n";
+			showEnvVarsInLog = 0;
+		};
+		9959D701561AC0A43B5467B4 /* [CP] Embed Pods Frameworks */ = {
+			isa = PBXShellScriptBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+			);
+			inputFileListPaths = (
+				"${PODS_ROOT}/Target Support Files/Pods-ExampleApp/Pods-ExampleApp-frameworks-${CONFIGURATION}-input-files.xcfilelist",
+			);
+			name = "[CP] Embed Pods Frameworks";
+			outputFileListPaths = (
+				"${PODS_ROOT}/Target Support Files/Pods-ExampleApp/Pods-ExampleApp-frameworks-${CONFIGURATION}-output-files.xcfilelist",
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+			shellPath = /bin/sh;
+			shellScript = "\"${PODS_ROOT}/Target Support Files/Pods-ExampleApp/Pods-ExampleApp-frameworks.sh\"\n";
+			showEnvVarsInLog = 0;
+		};
+		BED57C727C9EFD7488FA79DD /* [CP] Check Pods Manifest.lock */ = {
+			isa = PBXShellScriptBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+			);
+			inputFileListPaths = (
+			);
+			inputPaths = (
+				"${PODS_PODFILE_DIR_PATH}/Podfile.lock",
+				"${PODS_ROOT}/Manifest.lock",
+			);
+			name = "[CP] Check Pods Manifest.lock";
+			outputFileListPaths = (
+			);
+			outputPaths = (
+				"$(DERIVED_FILE_DIR)/Pods-AppsonairNotificationServiceExtension-checkManifestLockResult.txt",
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+			shellPath = /bin/sh;
+			shellScript = "diff \"${PODS_PODFILE_DIR_PATH}/Podfile.lock\" \"${PODS_ROOT}/Manifest.lock\" > /dev/null\nif [ $? != 0 ] ; then\n    # print error to STDERR\n    echo \"error: The sandbox is not in sync with the Podfile.lock. Run 'pod install' or update your CocoaPods installation.\" >&2\n    exit 1\nfi\n# This output is used by Xcode 'outputs' to avoid re-running this script phase.\necho \"SUCCESS\" > \"${SCRIPT_OUTPUT_FILE_0}\"\n";
+			showEnvVarsInLog = 0;
+		};
+		D000F572D76DCD8FA2121BD3 /* [CP] Check Pods Manifest.lock */ = {
+			isa = PBXShellScriptBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+			);
+			inputFileListPaths = (
+			);
+			inputPaths = (
+				"${PODS_PODFILE_DIR_PATH}/Podfile.lock",
+				"${PODS_ROOT}/Manifest.lock",
+			);
+			name = "[CP] Check Pods Manifest.lock";
+			outputFileListPaths = (
+			);
+			outputPaths = (
+				"$(DERIVED_FILE_DIR)/Pods-AppsonairNotificationContentExtension-checkManifestLockResult.txt",
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+			shellPath = /bin/sh;
+			shellScript = "diff \"${PODS_PODFILE_DIR_PATH}/Podfile.lock\" \"${PODS_ROOT}/Manifest.lock\" > /dev/null\nif [ $? != 0 ] ; then\n    # print error to STDERR\n    echo \"error: The sandbox is not in sync with the Podfile.lock. Run 'pod install' or update your CocoaPods installation.\" >&2\n    exit 1\nfi\n# This output is used by Xcode 'outputs' to avoid re-running this script phase.\necho \"SUCCESS\" > \"${SCRIPT_OUTPUT_FILE_0}\"\n";
+			showEnvVarsInLog = 0;
+		};
+/* End PBXShellScriptBuildPhase section */
 
 /* Begin PBXSourcesBuildPhase section */
 		D740C31D302B3B7800EC3287 /* Sources */ = {
@@ -471,6 +594,7 @@
 		};
 		D740C32D302B3B7A00EC3287 /* Debug */ = {
 			isa = XCBuildConfiguration;
+			baseConfigurationReference = B54849C7465531DA6AE4BCB1 /* Pods-ExampleApp.debug.xcconfig */;
 			buildSettings = {
 				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
 				ASSETCATALOG_COMPILER_GLOBAL_ACCENT_COLOR_NAME = AccentColor;
@@ -506,7 +630,7 @@
 				);
 				MACOSX_DEPLOYMENT_TARGET = 26.2;
 				MARKETING_VERSION = 1.0;
-				PRODUCT_BUNDLE_IDENTIFIER = com.your-company.example-app;
+				PRODUCT_BUNDLE_IDENTIFIER = "com.your-company.example-app";
 				PRODUCT_NAME = "$(TARGET_NAME)";
 				PROVISIONING_PROFILE_SPECIFIER = "";
 				"PROVISIONING_PROFILE_SPECIFIER[sdk=iphoneos*]" = "";
@@ -527,6 +651,7 @@
 		};
 		D740C32E302B3B7A00EC3287 /* Release */ = {
 			isa = XCBuildConfiguration;
+			baseConfigurationReference = AA7DEC8A0DA3E29B83C8D01E /* Pods-ExampleApp.release.xcconfig */;
 			buildSettings = {
 				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
 				ASSETCATALOG_COMPILER_GLOBAL_ACCENT_COLOR_NAME = AccentColor;
@@ -562,7 +687,7 @@
 				);
 				MACOSX_DEPLOYMENT_TARGET = 26.2;
 				MARKETING_VERSION = 1.0;
-				PRODUCT_BUNDLE_IDENTIFIER = com.your-company.example-app;
+				PRODUCT_BUNDLE_IDENTIFIER = "com.your-company.example-app";
 				PRODUCT_NAME = "$(TARGET_NAME)";
 				PROVISIONING_PROFILE_SPECIFIER = "";
 				"PROVISIONING_PROFILE_SPECIFIER[sdk=iphoneos*]" = "";
@@ -583,9 +708,9 @@
 		};
 		D75CBC6F304ADCE5006207AD /* Debug */ = {
 			isa = XCBuildConfiguration;
+			baseConfigurationReference = 002ACF591803D21ECFF3267C /* Pods-AppsonairNotificationServiceExtension.debug.xcconfig */;
 			buildSettings = {
 				CODE_SIGN_ENTITLEMENTS = AppsonairNotificationServiceExtension/AppsonairNotificationServiceExtension.entitlements;
-				
 				CODE_SIGN_STYLE = Manual;
 				CURRENT_PROJECT_VERSION = 2;
 				DEVELOPMENT_TEAM = "";
@@ -601,7 +726,7 @@
 					"@executable_path/../../Frameworks",
 				);
 				MARKETING_VERSION = 1.0;
-				PRODUCT_BUNDLE_IDENTIFIER = com.your-company.example-app.AppsonairNotificationServiceExtension;
+				PRODUCT_BUNDLE_IDENTIFIER = "com.your-company.example-app.AppsonairNotificationServiceExtension";
 				PRODUCT_NAME = "$(TARGET_NAME)";
 				PROVISIONING_PROFILE_SPECIFIER = "";
 				"PROVISIONING_PROFILE_SPECIFIER[sdk=iphoneos*]" = "";
@@ -618,9 +743,9 @@
 		};
 		D75CBC70304ADCE5006207AD /* Release */ = {
 			isa = XCBuildConfiguration;
+			baseConfigurationReference = 5BB279D4CBB943354879130F /* Pods-AppsonairNotificationServiceExtension.release.xcconfig */;
 			buildSettings = {
 				CODE_SIGN_ENTITLEMENTS = AppsonairNotificationServiceExtension/AppsonairNotificationServiceExtension.entitlements;
-				
 				CODE_SIGN_STYLE = Manual;
 				CURRENT_PROJECT_VERSION = 2;
 				DEVELOPMENT_TEAM = "";
@@ -636,7 +761,7 @@
 					"@executable_path/../../Frameworks",
 				);
 				MARKETING_VERSION = 1.0;
-				PRODUCT_BUNDLE_IDENTIFIER = com.your-company.example-app.AppsonairNotificationServiceExtension;
+				PRODUCT_BUNDLE_IDENTIFIER = "com.your-company.example-app.AppsonairNotificationServiceExtension";
 				PRODUCT_NAME = "$(TARGET_NAME)";
 				PROVISIONING_PROFILE_SPECIFIER = "";
 				"PROVISIONING_PROFILE_SPECIFIER[sdk=iphoneos*]" = "";
@@ -654,8 +779,8 @@
 		};
 		D7D41C2D30640C2C00CF0034 /* Debug */ = {
 			isa = XCBuildConfiguration;
+			baseConfigurationReference = DBCC72EA36685A461AA59C7E /* Pods-AppsonairNotificationContentExtension.debug.xcconfig */;
 			buildSettings = {
-				
 				CODE_SIGN_STYLE = Manual;
 				CURRENT_PROJECT_VERSION = 2;
 				DEVELOPMENT_TEAM = "";
@@ -672,7 +797,7 @@
 					"@executable_path/../../Frameworks",
 				);
 				MARKETING_VERSION = 1.0;
-				PRODUCT_BUNDLE_IDENTIFIER = com.your-company.example-app.AppsonairNotificationContentExtension;
+				PRODUCT_BUNDLE_IDENTIFIER = "com.your-company.example-app.AppsonairNotificationContentExtension";
 				PRODUCT_NAME = "$(TARGET_NAME)";
 				PROVISIONING_PROFILE_SPECIFIER = "";
 				"PROVISIONING_PROFILE_SPECIFIER[sdk=iphoneos*]" = "";
@@ -689,8 +814,8 @@
 		};
 		D7D41C2E30640C2C00CF0034 /* Release */ = {
 			isa = XCBuildConfiguration;
+			baseConfigurationReference = 22CACAB3F1C93A7F4D072D59 /* Pods-AppsonairNotificationContentExtension.release.xcconfig */;
 			buildSettings = {
-				
 				CODE_SIGN_STYLE = Manual;
 				CURRENT_PROJECT_VERSION = 2;
 				DEVELOPMENT_TEAM = "";
@@ -707,7 +832,7 @@
 					"@executable_path/../../Frameworks",
 				);
 				MARKETING_VERSION = 1.0;
-				PRODUCT_BUNDLE_IDENTIFIER = com.your-company.example-app.AppsonairNotificationContentExtension;
+				PRODUCT_BUNDLE_IDENTIFIER = "com.your-company.example-app.AppsonairNotificationContentExtension";
 				PRODUCT_NAME = "$(TARGET_NAME)";
 				PROVISIONING_PROFILE_SPECIFIER = "";
 				"PROVISIONING_PROFILE_SPECIFIER[sdk=iphoneos*]" = "";

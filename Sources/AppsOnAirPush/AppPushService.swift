@@ -31,6 +31,9 @@ public final class AppPushService: NSObject {
     // MARK: - Persisted user state (loaded from UserDefaults in init)
 
     internal var tags: [String: String] = [:]
+    /// Bumped on every local tag edit, so a response that was in flight meanwhile can't
+    /// overwrite it (IAM item 13).
+    internal var tagEdits = 0
     internal var language: String = Locale.current.languageCode ?? "en"
     internal var externalId: String? = nil
     internal var isOptedOut: Bool = false
@@ -222,15 +225,9 @@ public final class AppPushService: NSObject {
         // and drives the Session Tracking API (Start/End Session) per its contract.
         AppsOnAirSessionManager.shared.start()
 
-        // Start the In-App Messaging controller — registers foreground observer and
-        // wires child components. Must be called before restoreIAMConfigIfAvailable()
-        // so InAppController is ready to receive the restored config.
-        InAppController.shared.start()
-
-        // If this device already has a valid IAM config from a previous launch (cached
-        // isIAMEnabled + cdnDomains), restore it now so IAM can serve from cache before
-        // the POST /v1/subscriptions response arrives.
-        restoreIAMConfigIfAvailable()
+        // In-app messaging: loads the saved config and files so messages can show before the
+        // registration response arrives; creates no WebView.
+        IamRuntime.shared.start(appId: appId)
 
         // Fetch the shared device/app metadata snapshot from AppsOnAir_Core.
         // Asynchronous — registrationPayload() falls back to Bundle/UIDevice until it lands.
@@ -347,6 +344,7 @@ public final class AppPushService: NSObject {
             return
         }
         subscriptionId = id
+        IamRuntime.shared.onSubscriptionIdChanged()
     }
 
     /// Mark this device as a test device for targeting purposes.
@@ -455,6 +453,7 @@ public final class AppPushService: NSObject {
             // landed). Close it before registering and opening a new session.
             AppsOnAirSessionManager.shared.endStaleSessionIfNeeded {
                 log("POST /v1/subscriptions (\(reason))", level: .debug)
+                let tagEditsAtStart = shared.tagEdits
 
                 AppsOnAirSubscriptionAPI.registerDevice { data, response, error in
                     shared.subscriptionRequestInFlight = false
@@ -511,16 +510,8 @@ public final class AppPushService: NSObject {
                             AppsOnAirSessionManager.shared.adopt(sessionId: sessionId)
                         }
 
-                        // Forward identifiers to IAM so analytics events are stamped
-                        // with the correct subscriptionId and sessionId from the first display.
-                        InAppController.shared.onIdentifiersUpdated(
-                            subscriptionId: sid,
-                            sessionId: sessionId
-                        )
-
-                        // Parse and forward IAM configuration fields returned alongside
-                        // the subscription response (isIAMEnabled, cdnDomains, tags, etc.).
-                        applyIAMSubscriptionConfig(from: json)
+                        // IAM config and the subscription's tags come back with it (items 11, 13).
+                        applyIamResponse(json, source: "subscription response", tagEditsAtStart: tagEditsAtStart)
                     } else {
                         log("/v1/subscriptions 2xx but no subscriptionId in response", level: .warn)
                     }
@@ -1121,15 +1112,24 @@ public final class AppPushService: NSObject {
     /// When true, SDK functionality is gated on consentGiven.
     public static var consentRequired: Bool {
         get { UserDefaults.standard.bool(forKey: "com.appsonair.push.consentRequired") }
-        set { UserDefaults.standard.set(newValue, forKey: "com.appsonair.push.consentRequired") }
+        set {
+            let before = hasConsent
+            UserDefaults.standard.set(newValue, forKey: "com.appsonair.push.consentRequired")
+            if hasConsent != before { IamRuntime.shared.onConsentChanged(hasConsent) }
+        }
     }
+
+    /// Data may be collected: consent is not required, or it was given.
+    internal static var hasConsent: Bool { !consentRequired || consentGiven }
 
     /// Grant or revoke user consent. Only relevant when consentRequired is true.
     public static var consentGiven: Bool {
         get { UserDefaults.standard.bool(forKey: "com.appsonair.push.consentGiven") }
         set {
+            let before = hasConsent
             UserDefaults.standard.set(newValue, forKey: "com.appsonair.push.consentGiven")
             log("Consent \(newValue ? "given" : "revoked").", level: .info)
+            if hasConsent != before { IamRuntime.shared.onConsentChanged(hasConsent) }
         }
     }
 
@@ -1330,6 +1330,8 @@ public final class AppPushService: NSObject {
     }
 
     public static func handleWillPresent(notification: UNNotification) -> UNNotificationPresentationOptions {
+        // An in-app test preview is the SDK's own: no banner, no push listeners (IAM item 10).
+        if IamRuntime.shared.handlePreviewPush(notification.request.content.userInfo) { return [] }
         let key = deliveryKey(for: notification)
         if let options = shared.presentedNotifications[key] {
             log("Notification already handled (foreground) — skipping duplicate. id=\(notification.request.identifier)", level: .debug)
@@ -1526,6 +1528,10 @@ public final class AppPushService: NSObject {
         fetchCompletionHandler completion: @escaping (UIBackgroundFetchResult) -> Void
     ) {
         log("Silent push received. payload=\(userInfo)", level: .debug)
+        if IamRuntime.shared.handlePreviewPush(userInfo) {
+            completion(.newData)
+            return
+        }
         enqueueSilentPushDelivered(userInfo)
         if let handler = onSilentPushReceived {
             handler(userInfo, completion)
@@ -1668,7 +1674,57 @@ public final class AppPushService: NSObject {
     }
 
     private static func emitError(code: PushError.Code, message: String) {
-        log("Error — \(message)", level: .error)
-        shared.listener?.onError(PushError(code: code, message: message))
+        emitError(PushError(code: code, message: message))
+    }
+
+    /// Reports an error to the app's `PushListener.onError` (IAM errors included).
+    internal static func emitError(_ error: PushError) {
+        log("Error — \(error.message)", level: .error)
+        shared.listener?.onError(error)
+    }
+
+    /// The IAM config and the tags in a subscription or session-start response (items 11–13).
+    /// Tags: numbers and booleans become strings; the local cache is replaced unless the app
+    /// edited tags while the request was in flight.
+    internal static func applyIamResponse(_ json: [String: Any], source: String, tagEditsAtStart: Int) {
+        if let body = IamJSON.from(json)?.object {
+            IamRuntime.shared.applyConfig(body, source: source)
+        }
+        guard let raw = json["tags"] else { return }
+        guard let remote = responseTags(raw) else {
+            log("\(source): tags not an object — local tags kept.", level: .debug)
+            return
+        }
+        guard shared.tagEdits == tagEditsAtStart else {
+            log("\(source): tags changed locally during the request — local tags kept.", level: .debug)
+            return
+        }
+        shared.tags = remote
+        if let encoded = try? JSONEncoder().encode(remote) {
+            UserDefaults.standard.set(encoded, forKey: "com.appsonair.push.tags")
+        }
+    }
+
+    /// `{ key: value }` with string, number or boolean values; others are skipped.
+    internal static func responseTags(_ raw: Any) -> [String: String]? {
+        let parsed = IamJSON.from(raw)
+        var object: [String: IamJSON] = parsed?.object ?? [:]
+        if let list = parsed?.array {
+            // [{ "key": …, "value": … }]
+            for item in list { if let k = item["key"]?.string, let v = item["value"] { object[k] = v } }
+        } else if parsed?.object == nil {
+            return nil
+        }
+        var out: [String: String] = [:]
+        for (key, value) in object {
+            switch value {
+            case .string(let v): out[key] = v
+            case .bool(let v): out[key] = v ? "true" : "false"
+            case .int(let v): out[key] = String(v)
+            case .double(let v): out[key] = v.rounded() == v && abs(v) < 1e15 ? String(Int(v)) : String(v)
+            default: continue
+            }
+        }
+        return out
     }
 }

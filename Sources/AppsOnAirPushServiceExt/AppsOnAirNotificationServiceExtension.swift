@@ -575,6 +575,8 @@ public enum AppPushServiceExtension {
         request.timeoutInterval = timeout
         request.setValue("application/json", forHTTPHeaderField: "Content-Type")
         request.setValue(appId, forHTTPHeaderField: "X-App-Id")
+        request.setValue("ios", forHTTPHeaderField: "X-Platform")
+        request.setValue(AppsOnAirIamBridge.headerValue, forHTTPHeaderField: AppsOnAirIamBridge.headerName)
         request.httpBody = httpBody
 
         let config = URLSessionConfiguration.ephemeral

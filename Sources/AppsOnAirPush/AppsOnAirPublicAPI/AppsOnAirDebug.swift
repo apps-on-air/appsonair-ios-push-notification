@@ -22,5 +22,21 @@ extension AppPushService {
         public static func setLogLevel(_ level: LogLevel) {
             logLevel = level
         }
+
+        /// Shows an in-app message built by the app, for trying out templates and layouts
+        /// without the console. `messageJson` is one entry of the `inapp/{lang}.json` `messages`
+        /// array (`id`, `layout`, `html`, optional `style`, `pages`, `actions`).
+        ///
+        /// It is shown as a test preview: triggers, audience, schedule, frequency, `paused` and
+        /// the IAM switch are ignored, no analytics are sent and nothing is counted. Lifecycle
+        /// and click listeners are still told. Call after initialize(). For development only.
+        ///
+        /// - Returns: false when the JSON is not a valid message (the reason is logged) or the
+        ///   SDK is not initialized.
+        @MainActor
+        @discardableResult
+        public static func showInAppMessage(_ messageJson: String) -> Bool {
+            IamRuntime.shared.showLocalPreview(messageJson)
+        }
     }
 }

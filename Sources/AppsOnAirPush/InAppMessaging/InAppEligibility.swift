@@ -1,319 +1,293 @@
 import Foundation
 
-// MARK: - InAppEligibility
-//
-// Device-side eligibility evaluation and per-message display state.
-//
-// Eligibility checks (all must pass, in order):
-//   1. Status == ACTIVE
-//   2. Schedule: start_at reached; end_at not passed
-//   3. Platform list includes "IOS" (or is empty = both)
-//   4. min_bridge_version <= SDK bridge version
-//   5. Audience: ALL / TEST_DEVICES / SPECIFIC_PEOPLE / SEGMENT rules
-//   6. Redisplay / frequency cap
+// MARK: - Snapshot
 
-final class InAppEligibility {
+/// Everything IAM decides from, as one immutable value: the config and the two saved CDN files
+/// (§8.4). Swapped whole, so a reader never sees a half-updated state.
+struct IamSnapshot: Sendable, Equatable {
+    var config = IamSubscriptionConfig()
+    var segments: IamCachedCdnFile? = nil
+    var messages: IamCachedCdnFile? = nil
+    /// Language of `messages`: the first of the fallback chain that had a file.
+    var messagesLanguage: String? = nil
+    /// Server time minus device time from the last CDN `Date` header (item 21).
+    var clockOffsetMs = 0
 
-    /// SDK-side IAM JS bridge version. Sent as `X-Iam-Bridge-Version` on every
-    /// /v1/subscriptions POST so the backend knows which bridge features the SDK supports.
-    static let sdkBridgeVersion: Int = 1
+    static let staleLimitMs = 72 * 60 * 60 * 1000
 
-    private let defaults = UserDefaults.standard
+    /// Both files were checked successfully within the last 72 h (M27).
+    func isFresh(nowMs: Int) -> Bool {
+        guard let s = segments?.meta.fetchedAtMs, let m = messages?.meta.fetchedAtMs else { return false }
+        return nowMs - min(s, m) <= Self.staleLimitMs
+    }
+}
 
-    // MARK: - ISO 8601 date parser
+// MARK: - Display state
 
-    private func parseDate(_ string: String) -> Date? {
-        // ISO8601DateFormatter is not Sendable; create per-call (cheap, Foundation-cached internally).
-        let dateFormatter = ISO8601DateFormatter()
-        dateFormatter.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
-        return dateFormatter.date(from: string)
+/// Display counters per install (§8.4, §8.5): how often and when each message became visible,
+/// and when any did (for `MIN_TIME_SINCE`). One backup-excluded `state.json` in the IAM folder;
+/// not changed by login, logout or a new subscription. Counted only when a message was actually
+/// visible. Entries are pruned only after 90 days absent from every messages file, so a paused
+/// message comes back with its counters (M8, M13, M23).
+@MainActor
+final class IamDisplayState {
+
+    struct Entry: Equatable {
+        var count: Int
+        var lastShownMs: Int
+        var clicked = false
+        var lastPublishedMs: Int
     }
 
-    // MARK: - Eligibility evaluation
+    static let pruneAfterMs = 90 * 24 * 60 * 60 * 1000
+    private static let publishedRefreshMs = 24 * 60 * 60 * 1000
 
-    /// Return messages from `messages` that pass all eligibility checks.
-    func evaluate(
-        messages: [InAppMessage],
-        segments: [InAppSegment],
-        config: InAppSubscriptionConfig
-    ) -> [InAppMessage] {
-        // TODO: I9 — When S6 preview is implemented, messages received via
-        //   GET /v1/in-app-messages/previews/:previewId bypass all checks below
-        //   except bridge version. Add an `isPreview: Bool` flag and short-circuit here.
+    private let url: URL?
+    private var entries: [String: Entry] = [:]
+    /// Wall-clock time the last message (any) became visible; nil = never on this install.
+    private(set) var lastShownAnyMs: Int?
 
-        let now = Date()
-        let segmentMap = Dictionary(uniqueKeysWithValues: segments.map { ($0.id, $0) })
+    static let legacyCountsKey = "com.appsonair.iam.displayCounts"
+    static let legacyLastShownKey = "com.appsonair.iam.lastShownAt"
 
-        return messages.filter { msg in
-            passesStatus(msg)
-                && passesSchedule(msg, now: now)
-                && passesPlatform(msg)
-                && passesBridgeVersion(msg)
-                && passesAudience(msg, config: config, segmentMap: segmentMap)
-                && passesRedisplay(msg, now: now)
+    /// `legacy`: where builds before `state.json` kept their counters (item 80). Read once,
+    /// when no `state.json` exists yet, and deleted only once `state.json` was written (item 86):
+    /// a failed write keeps them for the next launch.
+    init(dir: URL?, legacy: UserDefaults? = .standard) {
+        url = dir?.appendingPathComponent("state.json")
+        if let url, let legacy {
+            if FileManager.default.fileExists(atPath: url.path) {
+                // state.json holds the counters: old keys left by an earlier failed write go.
+                Self.removeLegacy(legacy)
+            } else {
+                migrate(from: legacy)
+            }
         }
+        load()
     }
 
-    // MARK: - Check 1: Status
+    /// Set when migrated counters could not be written yet: the first save that succeeds
+    /// removes the old keys (item 86).
+    private var legacyPendingRemoval: UserDefaults?
 
-    private func passesStatus(_ msg: InAppMessage) -> Bool {
-        // Only ACTIVE messages are shown on device.
-        // SCHEDULED means start_at is in the future (check 2 handles that for messages
-        // the backend left as SCHEDULED in the CDN file).
-        msg.status == .active
+    private static func removeLegacy(_ defaults: UserDefaults) {
+        defaults.removeObject(forKey: legacyCountsKey)
+        defaults.removeObject(forKey: legacyLastShownKey)
     }
 
-    // MARK: - Check 2: Schedule
+    /// Old format: `[id: count]` and `[id: epoch seconds]`, each JSON-encoded `Data`.
+    private func migrate(from defaults: UserDefaults) {
+        let removeLegacy = { Self.removeLegacy(defaults) }
+        let counts = defaults.data(forKey: Self.legacyCountsKey).flatMap { try? JSONDecoder().decode([String: Int].self, from: $0) } ?? [:]
+        guard !counts.isEmpty else { return removeLegacy() }
+        let shown = defaults.data(forKey: Self.legacyLastShownKey).flatMap { try? JSONDecoder().decode([String: Double].self, from: $0) } ?? [:]
+        let now = iamWallClockMs()
+        for (id, count) in counts where count > 0 {
+            let last = shown[id].flatMap { IamNum.int($0 * 1000) } ?? now
+            entries[id] = Entry(count: count, lastShownMs: last, lastPublishedMs: now)
+        }
+        lastShownAnyMs = entries.values.map(\.lastShownMs).max()
+        legacyPendingRemoval = defaults
+        guard save() else {
+            AppPushService.log("IAM: could not write state.json — old display counters kept until it can be.", level: .warn)
+            return
+        }
+        AppPushService.log("IAM: display counters of \(entries.count) message(s) moved to state.json.", level: .info)
+    }
 
-    private func passesSchedule(_ msg: InAppMessage, now: Date) -> Bool {
-        if let startAt = msg.startAt, let date = parseDate(startAt), date > now { return false }
-        if let endAt   = msg.endAt,   let date = parseDate(endAt),   date <= now { return false }
+    subscript(id: String) -> Entry? { entries[id] }
+
+    func recordShown(_ id: String, nowMs: Int) {
+        let previous = entries[id]
+        entries[id] = Entry(count: (previous?.count ?? 0) + 1, lastShownMs: nowMs, clicked: previous?.clicked ?? false, lastPublishedMs: nowMs)
+        lastShownAnyMs = nowMs
+        save()
+    }
+
+    /// Records a click; true when it is the first on this install.
+    @discardableResult
+    func markClicked(_ id: String) -> Bool {
+        guard var e = entries[id], !e.clicked else { return false }
+        e.clicked = true
+        entries[id] = e
+        save()
         return true
     }
 
-    // MARK: - Check 3: Platform
-
-    private func passesPlatform(_ msg: InAppMessage) -> Bool {
-        // Empty platforms = target all platforms (spec: "Omitted means both").
-        guard !msg.platforms.isEmpty else { return true }
-        return msg.platforms.contains { $0.uppercased() == "IOS" }
-    }
-
-    // MARK: - Check 4: Bridge version
-
-    private func passesBridgeVersion(_ msg: InAppMessage) -> Bool {
-        // TODO: I9 — When the BE starts sending X-Iam-Bridge-Version in
-        //   the registration/session-start response, store it and read it here
-        //   instead of the hardcoded constant. BE spec ref: B16, N5, §8.3.
-        let required = msg.minBridgeVersion ?? 1
-        return required <= Self.sdkBridgeVersion
-    }
-
-    // MARK: - Check 5: Audience
-
-    private func passesAudience(
-        _ msg: InAppMessage,
-        config: InAppSubscriptionConfig,
-        segmentMap: [String: InAppSegment]
-    ) -> Bool {
-        switch msg.audience.type {
-        case .all:
-            return true
-
-        case .testDevices:
-            // TODO: I9 — isTestDevice comes from the registration/session response.
-            //   BE field: "isTestDevice". Stored in InAppSubscriptionConfig.isTestDevice.
-            //   BE spec ref: D16, §3.6.
-            return config.isTestDevice
-
-        case .specificPeople:
-            // TODO: I9 — specificPeopleMessageIds comes from the registration/session response.
-            //   BE field: "specificPeopleMessageIds". Stored in config.specificPeopleMessageIds.
-            //   BE spec ref: M33, M34, §3.6. No user/device IDs in public CDN files.
-            return config.specificPeopleMessageIds.contains(msg.id)
-
-        case .segment:
-            // Must match ALL included segments AND match NONE of the excluded segments.
-            for segId in msg.audience.segmentIds {
-                guard let seg = segmentMap[segId], matchesSegment(seg, config: config) else {
-                    return false
-                }
-            }
-            for segId in msg.audience.excludedSegmentIds {
-                if let seg = segmentMap[segId], matchesSegment(seg, config: config) {
-                    return false
-                }
-            }
-            return true
-        }
-    }
-
-    // MARK: - Segment matching (OR-of-AND)
-
-    private func matchesSegment(_ segment: InAppSegment, config: InAppSubscriptionConfig) -> Bool {
-        // Outer array = OR groups; at least one group must fully match.
-        segment.rules.contains { group in
-            group.allSatisfy { rule in matchesRule(rule, config: config) }
-        }
-    }
-
-    private func matchesRule(_ rule: InAppSegmentRule, config: InAppSubscriptionConfig) -> Bool {
-        let op = rule.operator
-
-        switch rule.attribute {
-        case "tag":
-            guard let key = rule.key else { return false }
-            let tagValue = config.subscriptionTags[key]
-            // TODO: I9 — Tags come from the "tags" key in the registration/session response
-            //   (camelCase map). BE spec ref: D4, §8.3 config object.
-            return applyOperator(op, lhsString: tagValue, rhs: rule.value)
-
-        case "session_count":
-            // TODO: I9 — sessionCount is sent by BE excluding the current session (D9).
-            //   The current session's count is not added here because the SDK increments
-            //   the session counter on its own after registration. If the BE changes D9,
-            //   update this to include a local counter. BE spec ref: D9, §3.6.
-            return applyOperator(op, lhsNumeric: Double(config.sessionCount), rhs: rule.value)
-
-        case "session_total_time":
-            // TODO: I9 — sessionTotalTime is sent by BE in whole seconds, excluding current
-            //   session (D9). Current session elapsed time is tracked locally in InAppTriggers
-            //   (sessionStartedAt). Add it here once InAppController passes it in.
-            //   BE spec ref: D9, §3.6.
-            return applyOperator(op, lhsNumeric: Double(config.sessionTotalTime), rhs: rule.value)
-
-        case "language":
-            let lang = Locale.current.languageCode ?? "en"
-            return applyOperator(op, lhsString: lang, rhs: rule.value)
-
-        case "app_version":
-            let version = Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? ""
-            // TODO: I4 — GREATER / LESS operators on version strings require semver-aware
-            //   comparison ("1.10.0" > "1.9.0" fails with plain string compare). Implement
-            //   semver parsing before enabling numeric operators for app_version.
-            //   For now only EQUAL / NOT_EQUAL / IN are reliable.
-            return applyOperator(op, lhsString: version, rhs: rule.value)
-
-        case "platform":
-            return applyOperator(op, lhsString: "IOS", rhs: rule.value)
-
-        default:
-            AppPushService.log("IAM eligibility: unknown segment attribute '\(rule.attribute)'", level: .warn)
-            return false
-        }
-    }
-
-    // MARK: - Operator evaluation
-
-    private func applyOperator(_ op: String, lhsString: String?, rhs: InAppRuleValue?) -> Bool {
-        switch op {
-        case "EXISTS":     return lhsString != nil
-        case "NOT_EXISTS": return lhsString == nil
-        case "IN":
-            guard let lhs = lhsString, let arr = rhs?.arrayValue else { return false }
-            return arr.contains(lhs)
-        default:
-            guard let lhs = lhsString else { return false }
-            // Try numeric path if the rule value is numeric
-            if let lhsNum = Double(lhs), let rhsNum = rhs?.numericValue {
-                return applyNumericOp(op, lhs: lhsNum, rhs: rhsNum)
-            }
-            guard let rhsStr = rhs?.stringValue else { return false }
-            switch op {
-            case "EQUAL":     return lhs == rhsStr
-            case "NOT_EQUAL": return lhs != rhsStr
-            default:          return false
-            }
-        }
-    }
-
-    private func applyOperator(_ op: String, lhsNumeric: Double?, rhs: InAppRuleValue?) -> Bool {
-        switch op {
-        case "EXISTS":     return true
-        case "NOT_EXISTS": return false
-        default:
-            guard let lhs = lhsNumeric, let rhsNum = rhs?.numericValue else { return false }
-            return applyNumericOp(op, lhs: lhs, rhs: rhsNum)
-        }
-    }
-
-    private func applyNumericOp(_ op: String, lhs: Double, rhs: Double) -> Bool {
-        switch op {
-        case "EQUAL":            return lhs == rhs
-        case "NOT_EQUAL":        return lhs != rhs
-        case "GREATER":          return lhs > rhs
-        case "GREATER_OR_EQUAL": return lhs >= rhs
-        case "LESS":             return lhs < rhs
-        case "LESS_OR_EQUAL":    return lhs <= rhs
-        default:                 return false
-        }
-    }
-
-    // MARK: - Check 6: Redisplay / frequency cap
-
-    private func passesRedisplay(_ msg: InAppMessage, now: Date) -> Bool {
-        guard let redisplay = msg.redisplay else {
-            // No redisplay rule → spec default is ONCE (not unlimited).
-            return displayCount(for: msg.id) == 0
-        }
-
+    /// Whether redisplay allows another display now (§4.4).
+    func allows(_ id: String, _ redisplay: IamRedisplay, nowMs: Int) -> Bool {
+        guard let e = entries[id] else { return true }
+        let gapPassed = nowMs.subtractingReportingOverflow(e.lastShownMs).partialValue >= IamNum.ms(seconds: redisplay.delaySeconds)
         switch redisplay.mode {
-        case "ONCE":
-            // Show at most once regardless of dismissal path.
-            return displayCount(for: msg.id) == 0
-
-        case "LIMITED":
-            guard let limit = redisplay.limit else { return true }
-            guard displayCount(for: msg.id) < limit else { return false }
-            // Also enforce inter-show delay if specified.
-            return passesDelay(redisplay.delaySeconds, messageId: msg.id, now: now)
-
-        case "EVERY_TIME":
-            // Unlimited shows, but honour delay between consecutive shows.
-            return passesDelay(redisplay.delaySeconds, messageId: msg.id, now: now)
-
-        default:
-            AppPushService.log("IAM eligibility: unknown redisplay mode '\(redisplay.mode)'", level: .warn)
-            return true
+        case .once: return false
+        case .everyTime: return gapPassed
+        case .limited: return e.count < redisplay.limit && gapPassed
         }
     }
 
-    private func passesDelay(_ delaySeconds: Double?, messageId: String, now: Date) -> Bool {
-        guard let delay = delaySeconds, let last = lastShownAt(for: messageId) else { return true }
-        return now.timeIntervalSince(last) >= delay
+    /// A messages file was loaded with `ids`. Counters of messages missing from it are kept.
+    func notePublished(_ ids: Set<String>, nowMs: Int) {
+        var changed = false
+        for id in ids {
+            guard var e = entries[id], nowMs - e.lastPublishedMs > Self.publishedRefreshMs else { continue }
+            e.lastPublishedMs = nowMs
+            entries[id] = e
+            changed = true
+        }
+        let before = entries.count
+        entries = entries.filter { nowMs - $0.value.lastPublishedMs <= Self.pruneAfterMs }
+        if entries.count != before { changed = true }
+        if changed { save() }
     }
 
-    // MARK: - Display state (frequency capping)
-
-    func displayCount(for messageId: String) -> Int {
-        counts()[messageId] ?? 0
+    private func load() {
+        guard let url, let data = try? Data(contentsOf: url) else { return }
+        guard let json = IamJSON.parse(data)?.object else {
+            AppPushService.log("IAM: display counters unreadable — starting fresh.", level: .warn)
+            return
+        }
+        lastShownAnyMs = json["last_shown_any_ms"]?.int.flatMap { $0 > 0 ? $0 : nil }
+        for (id, raw) in json["messages"]?.object ?? [:] {
+            guard let count = raw["count"]?.int, let last = raw["last_shown_ms"]?.int else { continue }
+            entries[id] = Entry(count: count, lastShownMs: last, clicked: raw["clicked"]?.bool ?? false,
+                                lastPublishedMs: raw["last_published_ms"]?.int ?? last)
+        }
     }
 
-    func lastShownAt(for messageId: String) -> Date? {
-        guard let ts = timestamps()[messageId] else { return nil }
-        return Date(timeIntervalSince1970: ts)
+    @discardableResult
+    private func save() -> Bool {
+        guard let url else { return false }
+        var messages: [String: IamJSON] = [:]
+        for (id, e) in entries {
+            messages[id] = .object([
+                "count": .int(e.count), "last_shown_ms": .int(e.lastShownMs),
+                "clicked": .bool(e.clicked), "last_published_ms": .int(e.lastPublishedMs),
+            ])
+        }
+        var obj: [String: IamJSON] = ["v": .int(1), "messages": .object(messages)]
+        if let any = lastShownAnyMs { obj["last_shown_any_ms"] = .int(any) }
+        let written = IamStorage.write(IamJSON.object(obj).jsonData, to: url)
+        if written, let legacy = legacyPendingRemoval {
+            legacyPendingRemoval = nil
+            Self.removeLegacy(legacy)
+        }
+        return written
+    }
+}
+
+// MARK: - Eligibility
+
+/// Times one eligibility check runs at.
+struct IamClock: Sendable {
+    /// Device wall clock, for the display counters and the 72 h limit.
+    var deviceMs: Int
+    /// Device clock corrected by the CDN `Date` offset, for `start_at` / `end_at`.
+    var serverMs: Int
+    /// Foreground time of the current session, added to `session_total_time`.
+    var sessionElapsedMs = 0
+}
+
+/// The device facts segment rules read that are not in the snapshot.
+struct IamDeviceFacts: Sendable {
+    var tags: [String: String] = [:]
+    var language = ""
+    var appVersion = ""
+}
+
+/// Whether a message may show now, ignoring triggers (§8.4). Nil = yes; otherwise the reason.
+@MainActor
+protocol IamEligibility: AnyObject {
+    func check(_ message: IamMessage, _ snapshot: IamSnapshot, _ clock: IamClock) -> String?
+}
+
+/// The full check of §8.4, in order: IAM on and consent → both files checked within 72 h →
+/// schedule (server-corrected clock; ACTIVE and SCHEDULED alike, item 25) → platform → every
+/// referenced segment exists (else skip, WARN once) → audience → redisplay.
+///
+/// Audiences (M32, M33): `ALL` minus excluded segments; `SEGMENT` when **any** included segment
+/// matches and no excluded one does (an empty list matches no one); `SPECIFIC_PEOPLE` when the
+/// message id is in `specificPeopleMessageIds`; `TEST_DEVICES` on a test device.
+@MainActor
+final class IamDeviceEligibility: IamEligibility {
+
+    private let state: IamDisplayState
+    private let consent: () -> Bool
+    private let facts: () -> IamDeviceFacts
+    private let warn: (String) -> Void
+
+    private var segmentsFrom: IamCdnFileMeta?
+    private var segments = IamSegments.empty
+    private var warnedMissing = Set<String>()
+
+    init(state: IamDisplayState, consent: @escaping () -> Bool, facts: @escaping () -> IamDeviceFacts = { IamDeviceFacts() },
+         warn: @escaping (String) -> Void = { _ in }) {
+        self.state = state
+        self.consent = consent
+        self.facts = facts
+        self.warn = warn
     }
 
-    func wasDismissed(messageId: String) -> Bool {
-        dismissed()[messageId] ?? false
+    func check(_ message: IamMessage, _ snapshot: IamSnapshot, _ clock: IamClock) -> String? {
+        let d = message.delivery
+        if !snapshot.config.isIAMEnabled { return "IAM is off" }
+        if !consent() { return "no consent" }
+        if !snapshot.isFresh(nowMs: clock.deviceMs) { return "files not checked within 72 h" }
+        if let start = d.startAtMs, clock.serverMs < start { return "starts later" }
+        if let end = d.endAtMs, clock.serverMs >= end { return "ended" }
+        if !d.platforms.isEmpty && !d.platforms.contains(IamUserContext.platform) { return "not for iOS" }
+        if let reason = audience(message, snapshot, clock) { return reason }
+        if !state.allows(message.id, d.redisplay, nowMs: clock.deviceMs) { return "redisplay limit or delay" }
+        return nil
     }
 
-    func recordDisplay(messageId: String) {
-        var displayCounts = counts()
-        displayCounts[messageId] = (displayCounts[messageId] ?? 0) + 1
-        save(displayCounts, key: InAppStorageKeys.displayCounts)
-
-        var lastShownTimestamps = timestamps()
-        lastShownTimestamps[messageId] = Date().timeIntervalSince1970
-        save(lastShownTimestamps, key: InAppStorageKeys.lastShownAt)
+    private func audience(_ message: IamMessage, _ snapshot: IamSnapshot, _ clock: IamClock) -> String? {
+        let a = message.delivery.audience
+        let config = snapshot.config
+        switch a.type {
+        case .testDevices:
+            return config.isTestDevice ? nil : "not a test device"
+        case .specificPeople:
+            return config.specificPeopleMessageIds.contains(message.id) ? nil : "not in the specific people list"
+        case .all, .segment:
+            let included = a.type == .segment ? a.segmentIds : []
+            if a.type == .segment && included.isEmpty { return "no segment to match" }
+            let all = segmentsOf(snapshot)
+            let missing = (included + a.excludedSegmentIds).filter { all[$0] == nil }
+            if !missing.isEmpty {
+                if warnedMissing.insert("\(message.id):\(missing.joined(separator: ","))").inserted {
+                    warn("in-app message \(message.id) skipped: segment \(missing.joined(separator: ", ")) is not in segments.json")
+                }
+                return "segment missing"
+            }
+            let user = userContext(snapshot, clock)
+            func matches(_ id: String) -> Bool { all[id].map { IamSegmentEvaluator.matches($0, user) } ?? false }
+            if !included.isEmpty && !included.contains(where: matches) { return "not in a segment" }
+            if a.excludedSegmentIds.contains(where: matches) { return "in an excluded segment" }
+            return nil
+        }
     }
 
-    func recordDismissal(messageId: String) {
-        var dismissedMessages = dismissed()
-        dismissedMessages[messageId] = true
-        save(dismissedMessages, key: InAppStorageKeys.dismissedMessages)
+    private func segmentsOf(_ snapshot: IamSnapshot) -> IamSegments {
+        let file = snapshot.segments
+        if file?.meta != segmentsFrom || (file == nil) != (segmentsFrom == nil) {
+            var problems: [String] = []
+            segments = IamSegmentParser.parse(file?.json, problems: &problems)
+            segmentsFrom = file?.meta
+            warnedMissing.removeAll()
+            if !problems.isEmpty { warn("segments file — \(problems.joined(separator: "; "))") }
+        }
+        return segments
     }
 
-    // MARK: - Persistence helpers
-
-    private func counts() -> [String: Int] {
-        load([String: Int].self, key: InAppStorageKeys.displayCounts) ?? [:]
-    }
-
-    private func timestamps() -> [String: Double] {
-        load([String: Double].self, key: InAppStorageKeys.lastShownAt) ?? [:]
-    }
-
-    private func dismissed() -> [String: Bool] {
-        load([String: Bool].self, key: InAppStorageKeys.dismissedMessages) ?? [:]
-    }
-
-    private func load<T: Decodable>(_ type: T.Type, key: String) -> T? {
-        guard let data = defaults.data(forKey: key) else { return nil }
-        return try? JSONDecoder().decode(type, from: data)
-    }
-
-    private func save<T: Encodable>(_ value: T, key: String) {
-        if let data = try? JSONEncoder().encode(value) { defaults.set(data, forKey: key) }
+    private func userContext(_ snapshot: IamSnapshot, _ clock: IamClock) -> IamUserContext {
+        let f = facts()
+        var user = IamUserContext()
+        user.tags = f.tags
+        // The backend counts exclude the current session; the device adds it (D9, item 28).
+        user.sessionCount = snapshot.config.sessionCount + 1
+        user.sessionTotalTimeSec = snapshot.config.sessionTotalTimeSec + clock.sessionElapsedMs / 1000
+        user.language = f.language
+        user.appVersion = f.appVersion
+        return user
     }
 }

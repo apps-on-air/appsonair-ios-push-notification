@@ -2,419 +2,333 @@ import Foundation
 import UIKit
 import WebKit
 
-// MARK: - InAppWebViewRenderer
-//
-// Loads an IAM message's pre-rendered HTML into a WKWebView and injects the
-// JavaScript bridge (window.AppsOnAirIam). The WebView uses a non-persistent
-// data store so no cookies or storage persist between messages.
-//
-// Display flow:
-//   1. load(message:) — load HTML off-screen
-//   2. Bridge fires "rendered" → delegate.rendererDidRender(_:) → caller shows the view
-//   3. 5 s timeout fires rendererDidFail if "rendered" never arrives
-//
-// Warm-up: after the first message renders, a blank about:blank page is loaded
-// to keep the WebView process alive and reduce cold TTV for subsequent messages.
+// MARK: - IamWebView
 
-// MARK: - InAppWebViewRendererDelegate
-
+/// A WKWebView set up to show one in-app message at a time, failing closed (§8.7):
+///
+/// - Non-persistent data store; no windows (`createWebViewWith` returns nil), no JS dialogs,
+///   no link previews, no automatic content insets (item 46).
+/// - Only the document the SDK loads may navigate the main frame; every other navigation
+///   (links, forms, `location` changes, frames) is cancelled and logged at VERBOSE. A blocked URL
+///   is never opened (item 43): only `actions[]` can leave the message.
+/// - The page's origin is `https://iam.appsonair.invalid/` (item 44).
+/// - A dead WebContent process or a failed load fails the render (item 52).
+///
+/// Reusable: `load` replaces the document and the session it talks to.
 @MainActor
-protocol InAppWebViewRendererDelegate: AnyObject {
-    /// HTML finished rendering and the WebView is ready to be shown.
-    func rendererDidRender(_ renderer: InAppWebViewRenderer)
-    /// User tapped an action inside the message.
-    func renderer(_ renderer: InAppWebViewRenderer, didClickAction actionId: String, url: String?)
-    /// Message requested dismissal via the JS bridge.
-    func renderer(_ renderer: InAppWebViewRenderer, didDismissWithReason reason: InAppDismissReason)
-    /// A link navigation occurred; return true if the SDK should handle it, false to let the host app decide.
-    func renderer(_ renderer: InAppWebViewRenderer, didNavigateTo url: String) -> Bool
-    /// Render timeout or bridge error.
-    func renderer(_ renderer: InAppWebViewRenderer, didFailWithError error: InAppError)
-    /// JS bridge sent a page_view event (multi-page message navigated to a new page).
-    func rendererDidGoToPage(_ renderer: InAppWebViewRenderer, pageId: String)
-}
+final class IamWebView: NSObject {
 
-// MARK: - InAppWebViewRenderer
+    let view: WKWebView
+    private var session: IamRenderSession?
+    /// The one main-frame load the SDK started and has not seen yet: its URL. A newer load
+    /// replaces it, so a superseded load can't leave a spare permission (item 79).
+    private var expectedLoad: URL?
+    static let blankURL = URL(string: "about:blank")!
+    private(set) var isDestroyed = false
 
-@MainActor
-final class InAppWebViewRenderer: NSObject {
-
-    weak var delegate: InAppWebViewRendererDelegate?
-    private(set) var webView: WKWebView?
-    private var message: InAppMessage?
-    private var renderTimeoutItem: DispatchWorkItem?
-    private var isDismissed = false
-
-    // Rate limiting: reject messages arriving faster than 50/s (spec §5.3)
-    private var bridgeMessageCount = 0
-    private var bridgeRateWindowStart = Date()
-
-    // MARK: - Public API
-
-    /// Load the message HTML and begin the 5 s render timeout clock.
-    func load(message: InAppMessage) {
-        // Tear down any previous load before starting a new one.
-        destroy()
-        self.message          = message
-        isDismissed           = false
-        bridgeMessageCount    = 0
-        bridgeRateWindowStart = Date()
-
+    override init() {
         let configuration = WKWebViewConfiguration()
         configuration.websiteDataStore = .nonPersistent()
         configuration.allowsInlineMediaPlayback = true
         configuration.mediaTypesRequiringUserActionForPlayback = .all
-
-        let userContentController = WKUserContentController()
-        userContentController.add(WeakScriptHandler(target: self), name: "aoaIam")
-        userContentController.addUserScript(
-            WKUserScript(
-                source: bridgeScript(),
-                injectionTime: .atDocumentStart,
-                forMainFrameOnly: true
-            )
-        )
-        configuration.userContentController = userContentController
-
-        let webView = WKWebView(frame: .zero, configuration: configuration)
-        webView.navigationDelegate  = self
-        webView.scrollView.isScrollEnabled  = true
-        webView.scrollView.bounces          = false
-        webView.isOpaque                    = false
-        webView.backgroundColor             = .clear
-        webView.scrollView.backgroundColor  = .clear
-        self.webView = webView
-
-        guard let html = message.html, !html.isEmpty else {
-            delegate?.renderer(self, didFailWithError: InAppError(code: .fetchFailed, message: "Message has no HTML content"))
-            return
+        configuration.preferences.javaScriptCanOpenWindowsAutomatically = false
+        configuration.dataDetectorTypes = []
+        configuration.userContentController = WKUserContentController()
+        view = WKWebView(frame: .zero, configuration: configuration)
+        super.init()
+        configuration.userContentController.add(IamWeakScriptHandler(target: self), name: IamBridgeScript.handlerName)
+        view.navigationDelegate = self
+        view.uiDelegate = self
+        view.allowsLinkPreview = false
+        view.allowsBackForwardNavigationGestures = false
+        view.isOpaque = false
+        view.backgroundColor = .clear
+        view.scrollView.backgroundColor = .clear
+        view.scrollView.bounces = false
+        view.scrollView.contentInsetAdjustmentBehavior = .never
+        if #available(iOS 16.4, *) {
+            view.isInspectable = AppPushService.Debug.logLevel >= .verbose
         }
-        scheduleRenderTimeout()
-        webView.loadHTMLString(html, baseURL: nil)
     }
 
-    /// Tear down the WebView and cancel any pending timeout.
+    /// Loads `preparedHtml` (from `IamHtmlDocument.prepare`) for `session`.
+    func load(_ preparedHtml: String, session: IamRenderSession) {
+        guard !isDestroyed else { return }
+        self.session = session
+        expectedLoad = IamHtmlDocument.baseURL
+        session.start()
+        view.loadHTMLString(preparedHtml, baseURL: IamHtmlDocument.baseURL)
+    }
+
+    /// Sends an envelope built by `IamBridgeProtocol` to the page.
+    func send(_ envelope: String) {
+        guard !isDestroyed else { return }
+        view.evaluateJavaScript(IamBridgeProtocol.deliveryScript(envelope), completionHandler: nil)
+    }
+
+    /// Background / foreground / closing: tell the page (it pauses media when hidden).
+    func setVisible(_ visible: Bool) { send(IamBridgeProtocol.visibility(visible)) }
+
+    /// Ends the current message and blanks the page, keeping the WebView for the next one.
+    func reset() {
+        guard !isDestroyed else { return }
+        session?.end()
+        session = nil
+        view.removeFromSuperview()
+        view.stopLoading()
+        expectedLoad = Self.blankURL
+        view.loadHTMLString("", baseURL: nil)
+    }
+
     func destroy() {
-        renderTimeoutItem?.cancel()
-        renderTimeoutItem = nil
-        isDismissed = true
-        webView?.stopLoading()
-        webView?.configuration.userContentController.removeAllUserScripts()
-        webView?.configuration.userContentController.removeScriptMessageHandler(forName: "aoaIam")
-        webView?.removeFromSuperview()
-        webView  = nil
-        message  = nil
+        guard !isDestroyed else { return }
+        isDestroyed = true
+        session?.end()
+        session = nil
+        view.stopLoading()
+        view.configuration.userContentController.removeScriptMessageHandler(forName: IamBridgeScript.handlerName)
+        view.navigationDelegate = nil
+        view.uiDelegate = nil
+        view.removeFromSuperview()
     }
 
-    // MARK: - Render timeout
-
-    private func scheduleRenderTimeout() {
-        let timeoutItem = DispatchWorkItem { [weak self] in
-            guard let self, self.webView != nil else { return }
-            AppPushService.log("IAM renderer: render timeout for message \(self.message?.id ?? "-")", level: .warn)
-            self.delegate?.renderer(self, didFailWithError: InAppError(code: .renderTimeout, message: "Render timeout"))
-            self.destroy()
-        }
-        renderTimeoutItem = timeoutItem
-        DispatchQueue.main.asyncAfter(deadline: .now() + 5, execute: timeoutItem)
-    }
-
-    private func cancelRenderTimeout() {
-        renderTimeoutItem?.cancel()
-        renderTimeoutItem = nil
-    }
-
-    // MARK: - Rate limiting
-
-    /// Returns true if this message is within the 50/s limit.
-    private func withinRateLimit() -> Bool {
-        let now = Date()
-        if now.timeIntervalSince(bridgeRateWindowStart) >= 1.0 {
-            bridgeRateWindowStart = now
-            bridgeMessageCount    = 0
-        }
-        bridgeMessageCount += 1
-        return bridgeMessageCount <= 50
-    }
-
-    // MARK: - Init message (SDK → page)
-
-    /// Send `init` to the page after navigation finishes so the page can
-    /// read safe-area, font scale, theme, language, etc.
-    private func sendInitToPage() {
-        let isDark = UITraitCollection.current.userInterfaceStyle == .dark
-        let isReduceMotion = UIAccessibility.isReduceMotionEnabled
-        let language = Locale.current.languageCode ?? "en"
-        let isRTL = UIApplication.shared.userInterfaceLayoutDirection == .rightToLeft
-        let fontScale = UIFontMetrics.default.scaledValue(for: 16) / 16.0
-
-        let payload: [String: Any] = [
-            "v":              1,
-            "type":           "init",
-            "bridge_version": 1,
-            "platform":       "ios",
-            "language":       language,
-            "is_preview":     false,
-            "font_scale":     fontScale,
-            "reduce_motion":  isReduceMotion,
-            "theme":          isDark ? "dark" : "light",
-            "dir":            isRTL  ? "rtl"  : "ltr",
-            "features":       [String]()
-        ]
-
-        guard let data = try? JSONSerialization.data(withJSONObject: payload),
-              let json = String(data: data, encoding: .utf8) else { return }
-
-        webView?.evaluateJavaScript("window.__aoaReceive && window.__aoaReceive(\(json))") { _, _ in }
-    }
-
-    // MARK: - Bridge JS (injected at document-start)
-
-    private func bridgeScript() -> String {
-        let theme = UITraitCollection.current.userInterfaceStyle == .dark ? "dark" : "light"
-        let csp = "default-src 'none'; img-src https: data:; style-src 'unsafe-inline' https:; font-src https: data:; script-src 'unsafe-inline'; media-src https:; connect-src 'none'; frame-src 'none'; form-action 'none'"
-
-        return """
-        (function() {
-            'use strict';
-
-            // Apply theme before page script runs.
-            document.documentElement.setAttribute('data-aoa-theme', '\(theme)');
-            document.documentElement.style.colorScheme = '\(theme)';
-
-            // Inject CSP meta tag if the template did not include one (§5.2).
-            if (!document.querySelector('meta[http-equiv="Content-Security-Policy"]')) {
-                var cspMeta = document.createElement('meta');
-                cspMeta.httpEquiv = 'Content-Security-Policy';
-                cspMeta.content = "\(csp)";
-                document.head && document.head.appendChild(cspMeta);
-            }
-
-            var _listeners = {};
-            var _dismissed = false;
-            var _msgSeq    = 0;
-
-            // Native → page: SDK calls window.__aoaReceive(msg) to dispatch events.
-            function _receive(msg) {
-                if (!msg || typeof msg !== 'object') return;
-                var handlers = _listeners[msg.type] || [];
-                for (var i = 0; i < handlers.length; i++) {
-                    try { handlers[i](msg.payload || msg); } catch (e) {}
-                }
-            }
-            window.__aoaReceive = _receive;
-
-            // Page → native: post a structured {v, id, type, ts, payload} envelope.
-            function _post(type, payload) {
-                if (_dismissed && type !== 'close') return;
-                var msg = {
-                    v:       1,
-                    id:      String(++_msgSeq),
-                    type:    type,
-                    ts:      Date.now(),
-                    payload: payload || {}
-                };
-                try { window.webkit.messageHandlers.aoaIam.postMessage(msg); } catch (e) {}
-            }
-
-            var AppsOnAirIam = {
-                rendered: function(height) {
-                    _post('rendered', { height: height || document.body.scrollHeight });
-                },
-                // Primary action API (matches Android BridgeProtocol).
-                action: function(actionId) {
-                    _post('action', { action_id: String(actionId) });
-                },
-                // Kept for backwards compatibility.
-                click: function(actionId) { AppsOnAirIam.action(actionId); },
-                close: function() {
-                    if (_dismissed) return;
-                    _dismissed = true;
-                    _post('close', {});
-                },
-                pageView: function(pageId) {
-                    _post('page_view', { page_id: String(pageId) });
-                },
-                // Kept for backwards compatibility.
-                goToPage: function(pageId) { AppsOnAirIam.pageView(pageId); },
-                resize: function(height) {
-                    _post('resize', { height: height });
-                },
-                on: function(type, fn) {
-                    if (!_listeners[type]) _listeners[type] = [];
-                    _listeners[type].push(fn);
-                }
-            };
-
-            // Auto-wire data-aoa-action taps (spec §4.4).
-            document.addEventListener('DOMContentLoaded', function() {
-                document.addEventListener('click', function(e) {
-                    var el = e.target;
-                    while (el && el !== document.body) {
-                        var aid = el.getAttribute && el.getAttribute('data-aoa-action');
-                        if (aid) { e.preventDefault(); AppsOnAirIam.action(aid); return; }
-                        el = el.parentElement;
-                    }
-                }, true);
-            });
-
-            // OneSignal alias (M6) — maps legacy API.
-            window.OneSignalIamApi = {
-                trackClick:            function(id) { AppsOnAirIam.action(id); },
-                close:                 function()   { AppsOnAirIam.close(); },
-                openUrl:               function()   {},
-                triggerPushPrompt:     function()   { AppsOnAirIam.action('__push_prompt'); },
-                triggerLocationPrompt: function()   { AppsOnAirIam.action('__location_prompt'); },
-                tagUser:               function()   { console.warn('AOA IAM: tagUser is not supported'); },
-                addClickName:          function(id) { AppsOnAirIam.action(id); }
-            };
-
-            window.AppsOnAirIam = AppsOnAirIam;
-        })();
-        """
+    fileprivate func received(_ body: Any) {
+        guard !isDestroyed else { return }
+        // The bootstrap always sends a JSON string; anything else is not ours.
+        session?.onPageMessage(body as? String)
     }
 }
 
-// MARK: - WKNavigationDelegate
+extension IamWebView: WKNavigationDelegate {
 
-extension InAppWebViewRenderer: WKNavigationDelegate {
-
-    func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
-        sendInitToPage()
+    func webView(_ webView: WKWebView, decidePolicyFor navigationAction: WKNavigationAction,
+                 decisionHandler: @escaping @MainActor (WKNavigationActionPolicy) -> Void) {
+        let mainFrame = navigationAction.targetFrame?.isMainFrame ?? false
+        if mainFrame, navigationAction.navigationType == .other, let expected = expectedLoad,
+           let url = navigationAction.request.url, Self.sameDocument(url, expected) {
+            expectedLoad = nil
+            decisionHandler(.allow)
+            return
+        }
+        AppPushService.log("IAM: navigation blocked.", level: .debug)
+        AppPushService.log("IAM: blocked navigation to \(navigationAction.request.url?.absoluteString ?? "-")", level: .verbose)
+        decisionHandler(.cancel)
     }
 
-    func webViewWebContentProcessDidTerminate(_ webView: WKWebView) {
-        guard !isDismissed else { return }
-        cancelRenderTimeout()
-        AppPushService.log("IAM renderer: WebView process terminated for message \(message?.id ?? "-")", level: .warn)
-        delegate?.renderer(self, didFailWithError: InAppError(code: .renderTimeout, message: "WebView process terminated"))
-        destroy()
+    func webView(_ webView: WKWebView, didFailProvisionalNavigation navigation: WKNavigation!, withError error: Error) {
+        loadFailed(error)
     }
 
     func webView(_ webView: WKWebView, didFail navigation: WKNavigation!, withError error: Error) {
-        guard !isDismissed else { return }
-        cancelRenderTimeout()
-        delegate?.renderer(self, didFailWithError: InAppError(code: .fetchFailed, message: error.localizedDescription))
+        loadFailed(error)
     }
 
-    func webView(
-        _ webView: WKWebView,
-        decidePolicyFor navigationAction: WKNavigationAction
-    ) async -> WKNavigationActionPolicy {
-        // Allow the initial HTML load (navigationType == .other with no source frame)
-        if navigationAction.navigationType == .other {
-            return .allow
-        }
-        // All other navigations (link taps, form submissions, etc.) are blocked;
-        // forward the URL to the presenter so it can apply URL-handler / action routing.
-        if let url = navigationAction.request.url?.absoluteString {
-            _ = delegate?.renderer(self, didNavigateTo: url)
-        }
-        return .cancel
+    private func loadFailed(_ error: Error) {
+        // A cancelled navigation is our own policy decision, not a load failure.
+        if (error as NSError).code == NSURLErrorCancelled || (error as NSError).code == 102 { return }
+        session?.fail(.loadError, detail: "main document: \(error.localizedDescription)")
+    }
+
+    /// Scheme, host and path equal (`about:blank` has neither host nor path).
+    static func sameDocument(_ a: URL, _ b: URL) -> Bool {
+        a.scheme?.lowercased() == b.scheme?.lowercased() && a.host?.lowercased() == b.host?.lowercased()
+            && (a.path.isEmpty ? "/" : a.path) == (b.path.isEmpty ? "/" : b.path) && a.query == nil
+            && (a.scheme != "about" || a.absoluteString == b.absoluteString)
+    }
+
+    func webViewWebContentProcessDidTerminate(_ webView: WKWebView) {
+        AppPushService.log("IAM: WebView content process terminated.", level: .warn)
+        let current = session
+        session = nil
+        current?.fail(.processGone, detail: "WebContent process terminated")
+        destroy()
     }
 }
 
-// MARK: - WKScriptMessageHandler
+extension IamWebView: WKUIDelegate {
+    func webView(_ webView: WKWebView, createWebViewWith configuration: WKWebViewConfiguration,
+                 for navigationAction: WKNavigationAction, windowFeatures: WKWindowFeatures) -> WKWebView? { nil }
 
-extension InAppWebViewRenderer: WKScriptMessageHandler {
+    func webView(_ webView: WKWebView, runJavaScriptAlertPanelWithMessage message: String,
+                 initiatedByFrame frame: WKFrameInfo, completionHandler: @escaping @MainActor () -> Void) { completionHandler() }
 
-    func userContentController(
-        _ userContentController: WKUserContentController,
-        didReceive scriptMessage: WKScriptMessage
-    ) {
-        guard !isDismissed else { return }
+    func webView(_ webView: WKWebView, runJavaScriptConfirmPanelWithMessage message: String,
+                 initiatedByFrame frame: WKFrameInfo, completionHandler: @escaping @MainActor (Bool) -> Void) { completionHandler(false) }
 
-        guard withinRateLimit() else {
-            AppPushService.log("IAM bridge: rate limit exceeded (>50/s)", level: .warn)
+    func webView(_ webView: WKWebView, runJavaScriptTextInputPanelWithPrompt prompt: String, defaultText: String?,
+                 initiatedByFrame frame: WKFrameInfo, completionHandler: @escaping @MainActor (String?) -> Void) { completionHandler(nil) }
+}
+
+/// Breaks the WKUserContentController → handler retain cycle.
+private final class IamWeakScriptHandler: NSObject, WKScriptMessageHandler {
+    weak var target: IamWebView?
+    init(target: IamWebView) { self.target = target }
+
+    func userContentController(_ userContentController: WKUserContentController, didReceive message: WKScriptMessage) {
+        MainActor.assumeIsolated {
+            // Only the main frame of our own document may talk to the SDK (item 79).
+            let origin = message.frameInfo.securityOrigin
+            guard message.frameInfo.isMainFrame, origin.protocol == "https",
+                  origin.host == IamHtmlDocument.baseURL.host else { return }
+            target?.received(message.body)
+        }
+    }
+}
+
+// MARK: - Pool (items 67, 74)
+
+/// At most one idle WebView (master §8.6), so the first message doesn't pay for WebKit start-up:
+///
+/// - Warmed after the current frame, when a message is eligible but none is showing or about to
+///   (a message that shows creates its own), and never while one is in use.
+/// - Kept after a message while more are queued.
+/// - Dropped after 5 min idle, when the app goes to the background, and on memory warnings.
+@MainActor
+final class IamWebViewPool {
+
+    static let shared = IamWebViewPool()
+    static let idleTimeoutMs = 5 * 60 * 1000
+
+    private var warm: IamWebView?
+    private var inUse = 0
+    private var warmUpScheduled = false
+    private var idleTimer: IamCancellable?
+    private var observers: [NSObjectProtocol] = []
+    var schedule: IamScheduler = iamMainScheduler
+
+    private init() {
+        let center = NotificationCenter.default
+        for name in [UIApplication.didReceiveMemoryWarningNotification, UIApplication.didEnterBackgroundNotification] {
+            observers.append(center.addObserver(forName: name, object: nil, queue: .main) { note in
+                let reason = note.name == UIApplication.didEnterBackgroundNotification ? "app in background" : "memory warning"
+                MainActor.assumeIsolated { IamWebViewPool.shared.trim(reason) }
+            })
+        }
+    }
+
+    var hasIdle: Bool { warm != nil }
+
+    func acquire() -> IamWebView {
+        inUse += 1
+        idleTimer?.cancel(); idleTimer = nil
+        if let w = warm, !w.isDestroyed {
+            warm = nil
+            return w
+        }
+        warm = nil
+        return IamWebView()
+    }
+
+    /// Keeps `view` for the next message when `keep`, else drops it.
+    func release(_ view: IamWebView, keep: Bool) {
+        inUse = max(0, inUse - 1)
+        guard keep, !view.isDestroyed, warm == nil else {
+            view.destroy()
             return
         }
+        view.reset()
+        park(view)
+    }
 
-        guard let body = scriptMessage.body as? [String: Any],
-              let type = body["type"] as? String else { return }
-
-        // Reject unknown bridge versions.
-        if let version = body["v"] as? Int, version > 1 {
-            AppPushService.log("IAM bridge: unsupported version \(version)", level: .warn)
-            return
-        }
-
-        // Reject oversized messages (16 KB limit per spec §5.3).
-        if let data = try? JSONSerialization.data(withJSONObject: body), data.count > 16_384 {
-            AppPushService.log("IAM bridge: message too large (\(data.count) bytes)", level: .warn)
-            return
-        }
-
-        // New envelope: payload dict holds type-specific fields.
-        let payload = body["payload"] as? [String: Any] ?? [:]
-
-        switch type {
-        case "rendered":
-            AppPushService.log("IAM bridge: rendered — message \(message?.id ?? "-")", level: .debug)
-            cancelRenderTimeout()
-            delegate?.rendererDidRender(self)
-
-        case "action", "click":   // "click" kept for backwards compat with old templates
-            let actionId = payload["action_id"] as? String
-                        ?? body["action_id"]   as? String
-                        ?? ""
-            delegate?.renderer(self, didClickAction: actionId, url: nil)
-
-        case "page_view", "goToPage":
-            let pageId = payload["page_id"] as? String
-                      ?? body["page_id"]   as? String
-                      ?? ""
-            delegate?.rendererDidGoToPage(self, pageId: pageId)
-
-        case "close":
-            isDismissed = true
-            // Spec §4.4: only CLOSE_BUTTON is accepted as a dismiss reason from the page.
-            delegate?.renderer(self, didDismissWithReason: .closeButton)
-
-        case "error":
-            let errorMessage = payload["message"] as? String
-                            ?? body["message"]   as? String
-                            ?? "Unknown bridge error"
-            let fatal        = payload["fatal"] as? Bool ?? body["fatal"] as? Bool ?? false
-            AppPushService.log("IAM bridge error: \(errorMessage) fatal=\(fatal)", level: .warn)
-            if fatal {
-                cancelRenderTimeout()
-                delegate?.renderer(self, didFailWithError: InAppError(code: .renderTimeout, message: errorMessage))
+    /// Creates the idle WebView after the current frame, if still nothing uses one.
+    func warmUp() {
+        guard warm == nil, inUse == 0, !warmUpScheduled else { return }
+        warmUpScheduled = true
+        DispatchQueue.main.async {
+            MainActor.assumeIsolated {
+                let pool = IamWebViewPool.shared
+                pool.warmUpScheduled = false
+                guard pool.warm == nil, pool.inUse == 0, UIApplication.shared.applicationState != .background else { return }
+                AppPushService.log("IAM: WebView warmed up.", level: .debug)
+                pool.park(IamWebView())
             }
-
-        case "resize":
-            break // layout handled by container
-
-        default:
-            AppPushService.log("IAM bridge: unknown message type '\(type)'", level: .warn)
         }
+    }
+
+    private func park(_ view: IamWebView) {
+        warm = view
+        idleTimer?.cancel()
+        idleTimer = schedule(Self.idleTimeoutMs) { [weak self] in
+            self?.idleTimer = nil
+            self?.trim("idle for 5 min")
+        }
+    }
+
+    func trim(_ reason: String = "trim") {
+        idleTimer?.cancel(); idleTimer = nil
+        guard let w = warm else { return }
+        AppPushService.log("IAM: idle WebView dropped (\(reason)).", level: .debug)
+        w.destroy()
+        warm = nil
     }
 }
 
-// MARK: - WeakScriptHandler (breaks the WKWebView → handler retain cycle)
+// MARK: - Renderer
 
-private final class WeakScriptHandler: NSObject, WKScriptMessageHandler {
-    weak var target: InAppWebViewRenderer?
-    init(target: InAppWebViewRenderer) { self.target = target }
+/// Renders one message's HTML and reports when it can be shown (§8.6). Main actor; one per display.
+@MainActor
+final class IamHtmlRenderer: IamRenderListener {
 
-    func userContentController(
-        _ userContentController: WKUserContentController,
-        didReceive message: WKScriptMessage
-    ) {
-        target?.userContentController(userContentController, didReceive: message)
+    private weak var listener: IamRenderListener?
+    private let pool: IamWebViewPool
+    private let clock: () -> Int
+    private(set) var webView: IamWebView?
+    private var session: IamRenderSession?
+    private var loadStartedAt = 0
+
+    /// Load start to `rendered`, for the impression's `ttv_ms`.
+    private(set) var timeToVisibleMs: Int?
+
+    init(listener: IamRenderListener, pool: IamWebViewPool = .shared, clock: @escaping () -> Int = iamUptimeMs) {
+        self.listener = listener
+        self.pool = pool
+        self.clock = clock
     }
-}
 
-// MARK: - InAppDismissReason + bridge string mapping
+    /// Starts rendering. Returns the view to attach.
+    func render(html: String, env: IamRenderEnvironment, language: String, position: String, isPreview: Bool) -> WKWebView {
+        let view = pool.acquire()
+        webView = view
+        let session = IamRenderSession(listener: self)
+        self.session = session
+        let initPayload = IamBridgeProtocol.initPayload(env, language: language, isPreview: isPreview,
+                                                        position: position, sdkVersion: AppsOnAirDeviceInfo.sdkVersion)
+        let document = IamHtmlDocument.prepare(html, bootstrap: IamBridgeScript.build(initPayload: initPayload), theme: env.theme)
+        AppPushService.log("IAM: rendering message HTML (\(html.count) chars).", level: .debug)
+        loadStartedAt = clock()
+        view.load(document, session: session)
+        return view.view
+    }
 
-extension InAppDismissReason {
-    /// Map the reason string sent by the page bridge to the SDK enum.
-    init(bridgeReason: String) {
-        switch bridgeReason {
-        case "swipe":        self = .swipe
-        case "backdrop":     self = .backdrop
-        case "auto":         self = .auto
-        case "back_button":  self = .backButton
-        default:             self = .closeButton
-        }
+    func updateInsets(_ env: IamRenderEnvironment) { webView?.send(IamBridgeProtocol.insets(env)) }
+    func goToPage(_ pageId: String) { webView?.send(IamBridgeProtocol.goToPage(pageId)) }
+    func nextPage() { webView?.send(IamBridgeProtocol.nextPage()) }
+    func setTheme(_ theme: String) { webView?.send(IamBridgeProtocol.theme(theme)) }
+    func setVisible(_ visible: Bool) { webView?.setVisible(visible) }
+
+    /// The message is closing: the page is ignored from now on; the WebView is kept when `moreQueued`.
+    func dismiss(moreQueued: Bool) {
+        session?.end()
+        session = nil
+        if let w = webView { pool.release(w, keep: moreQueued) }
+        webView = nil
+    }
+
+    // MARK: IamRenderListener (from the session)
+
+    func onRendered(height: Int, pageId: String?) {
+        timeToVisibleMs = clock() - loadStartedAt
+        listener?.onRendered(height: height, pageId: pageId)
+    }
+    func onResize(height: Int) { listener?.onResize(height: height) }
+    func onAction(actionId: String, pageId: String?) { listener?.onAction(actionId: actionId, pageId: pageId) }
+    func onPageView(pageId: String) { listener?.onPageView(pageId: pageId) }
+    func onCloseRequested() { listener?.onCloseRequested() }
+    func onRenderFailed(_ failure: IamRenderFailure, detail: String) {
+        // Never reused after a failure: its page or process may be in any state.
+        if let w = webView { pool.release(w, keep: false) }
+        webView = nil
+        session = nil
+        listener?.onRenderFailed(failure, detail: detail)
     }
 }

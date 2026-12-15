@@ -1,91 +1,103 @@
 import Foundation
 
 // MARK: - AppPushService.InAppMessages
-//
-// Public namespace for In-App Messaging controls.
-// Mirrors the User / Notifications namespacing convention.
 
 extension AppPushService {
 
+    /// In-app messaging controls. Main thread.
+    @MainActor
     public enum InAppMessages {
 
-        // MARK: - Pause / Resume
+        // MARK: Pause
 
-        /// Pause all in-app message display. Any currently shown message is dismissed
-        /// with reason `.paused`. Queued messages are held until `resume()` is called.
+        /// While true, no in-app message shows; the one on screen is dismissed with `.paused`
+        /// and queued messages wait. Test previews still show.
         public static var paused: Bool {
-            get { InAppController.shared.paused }
-            set { newValue ? InAppController.shared.pause() : InAppController.shared.resume() }
+            get { IamRuntime.shared.paused }
+            set { IamRuntime.shared.paused = newValue }
         }
 
-        // MARK: - Custom Triggers
+        // MARK: Triggers
 
-        /// Fire a custom trigger. If any eligible message is waiting for this trigger
-        /// it will be displayed (subject to frequency capping and display queue).
-        ///
-        /// - Parameters:
-        ///   - name:  The trigger name defined in the message builder.
-        ///   - value: Optional value to match against the trigger filter.
-        public static func addTrigger(name: String, value: String = "") {
-            guard !name.isEmpty else { return }
-            InAppController.shared.addTrigger(name: name, value: value)
+        /// Sets a trigger messages can match on. `value` is a `String` (at most 512 characters),
+        /// a number or a `Bool`; anything else is ignored with a warning.
+        public static func addTrigger(_ key: String, value: Any) {
+            IamRuntime.shared.triggers.add(key, value)
         }
 
-        /// Remove a previously added custom trigger.
-        public static func removeTrigger(name: String) {
-            InAppController.shared.removeTrigger(name: name)
+        /// Sets several triggers at once; messages are evaluated once for all of them.
+        public static func addTriggers(_ triggers: [String: Any]) {
+            IamRuntime.shared.triggers.addAll(triggers)
         }
 
-        /// Remove all custom triggers.
+        public static func removeTrigger(_ key: String) {
+            IamRuntime.shared.triggers.remove(key)
+        }
+
+        public static func removeTriggers(_ keys: [String]) {
+            IamRuntime.shared.triggers.removeAll(keys)
+        }
+
         public static func clearTriggers() {
-            InAppController.shared.clearTriggers()
+            IamRuntime.shared.triggers.clear()
         }
 
-        // MARK: - Listeners
+        // MARK: Listeners
 
-        /// Set a listener to receive IAM lifecycle events (will/did display, click, dismiss).
-        public static func setListener(_ listener: InAppListener?) {
-            InAppController.shared.listener = listener
+        /// Will/did display and will/did dismiss. Held strongly until removed.
+        public static func addLifecycleListener(_ listener: InAppLifecycleListener) {
+            IamRuntime.shared.addLifecycleListener(listener)
         }
 
-        /// Provide a custom handler for URLs opened from IAM messages.
-        /// Return `true` if your app handled the URL; `false` to let the SDK open it.
-        public static func setUrlHandler(_ handler: ((String) -> Bool)?) {
-            InAppController.shared.urlHandler = handler
+        public static func removeLifecycleListener(_ listener: InAppLifecycleListener) {
+            IamRuntime.shared.removeLifecycleListener(listener)
         }
 
-        // MARK: - Preview (QA test devices)
-
-        /// Fetch and display a specific IAM message by its preview ID.
-        /// Bypasses all eligibility and trigger rules — intended for QA testing
-        /// on test devices to verify a message's appearance before publishing.
-        ///
-        /// - Parameter previewId: The preview ID shown in the AppsOnAir dashboard.
-        @MainActor
-        public static func showPreview(previewId: String) {
-            InAppController.shared.showPreview(previewId: previewId)
+        /// Taps on a message's actions. Held strongly until removed.
+        public static func addClickListener(_ listener: InAppClickListener) {
+            IamRuntime.shared.addClickListener(listener)
         }
+
+        public static func removeClickListener(_ listener: InAppClickListener) {
+            IamRuntime.shared.removeClickListener(listener)
+        }
+
+        /// Handles `OPEN_URL` and `DEEP_LINK` taps. Return `true` when the app opened the URL
+        /// itself; `false` lets the SDK open it. Called only for URLs that pass the SDK's checks.
+        public static func setUrlHandler(_ handler: ((InAppClickResult) -> Bool)?) {
+            IamRuntime.shared.urlHandler = handler
+        }
+
+        /// Told whether location access was granted after a `LOCATION_PROMPT` action.
+        public static func setLocationPermissionHandler(_ handler: ((Bool) -> Void)?) {
+            IamRuntime.shared.locationPermissionHandler = handler
+        }
+
     }
 }
 
-// MARK: - InAppListener
+// MARK: - Listeners
 
-/// Protocol for receiving In-App Messaging lifecycle events.
-/// All methods have default no-op implementations — only override what you need.
-public protocol InAppListener: AnyObject {
+/// In-app message lifecycle. Every method has an empty default. Main thread.
+@MainActor
+public protocol InAppLifecycleListener: AnyObject {
+    /// The message is laid out and about to appear. Call `event.preventDefault()` to keep it
+    /// from showing: it is then skipped for the rest of the session.
     func iamWillDisplay(event: InAppWillDisplayEvent)
     func iamDidDisplay(event: InAppDisplayEvent)
     func iamWillDismiss(event: InAppDismissEvent)
     func iamDidDismiss(event: InAppDismissEvent)
-    func iamDidClick(event: InAppClickEvent)
-    func iamDidError(_ error: InAppError)
 }
 
-public extension InAppListener {
+public extension InAppLifecycleListener {
     func iamWillDisplay(event: InAppWillDisplayEvent) {}
     func iamDidDisplay(event: InAppDisplayEvent) {}
     func iamWillDismiss(event: InAppDismissEvent) {}
     func iamDidDismiss(event: InAppDismissEvent) {}
-    func iamDidClick(event: InAppClickEvent) {}
-    func iamDidError(_ error: InAppError) {}
+}
+
+/// Taps on in-app message actions. Main thread. Errors go to `PushListener.onError`.
+@MainActor
+public protocol InAppClickListener: AnyObject {
+    func iamDidClick(event: InAppClickEvent)
 }

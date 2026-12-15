@@ -23,27 +23,28 @@ platform :ios, '15.0'
 
 # -----------------------------------------------------------------------------
 # Remote SDK (use after 1.0.3-beta is published)
+# Comment this block and uncomment the local block below when developing the SDK.
 # -----------------------------------------------------------------------------
-target 'ExampleApp' do
-  use_frameworks!
-  pod 'AppsOnAir-AppPush', '1.0.9-beta'
-end
+# target 'ExampleApp' do
+#   use_frameworks!
+#   pod 'AppsOnAir-AppPush', '1.0.9-beta'
+# end
 
 # -----------------------------------------------------------------------------
 # Local SDK (use before publishing — for SDK development/testing only)
 # Comment the remote block above and uncomment this block instead.
 # -----------------------------------------------------------------------------
-# target 'ExampleApp' do
-#   use_frameworks!
-#   pod 'AppsOnAir-AppPush', :path => '../'
-# end
-#
-# target 'AppsonairNotificationServiceExtension' do
-#   use_frameworks!
-#   pod 'AppsOnAir-AppPush-ServiceExt', :path => '../'
-# end
-#
-# target 'AppsonairNotificationContentExtension' do
-#   use_frameworks!
-#   pod 'AppsOnAir-AppPush-ContentExt', :path => '../'
-# end
+target 'ExampleApp' do
+  use_frameworks!
+  pod 'AppsOnAir-AppPush', :path => '../'
+end
+
+target 'AppsonairNotificationServiceExtension' do
+  use_frameworks!
+  pod 'AppsOnAir-AppPush-ServiceExt', :path => '../'
+end
+
+target 'AppsonairNotificationContentExtension' do
+  use_frameworks!
+  pod 'AppsOnAir-AppPush-ContentExt', :path => '../'
+end

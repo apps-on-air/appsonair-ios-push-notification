@@ -1,0 +1,184 @@
+import XCTest
+import WebKit
+@testable import AppsOnAir_AppPush
+
+/// Real WebKit, real bootstrap: the page ↔ SDK path the unit tests fake.
+@MainActor
+final class IamWebKitTests: XCTestCase {
+
+    final class Listener: IamRenderListener {
+        var log: [String] = []
+        var onEvent: (() -> Void)?
+        func onRendered(height: Int, pageId: String?) { log.append("rendered:\(height):\(pageId ?? "-")"); onEvent?() }
+        func onResize(height: Int) { log.append("resize:\(height)"); onEvent?() }
+        func onAction(actionId: String, pageId: String?) { log.append("action:\(actionId):\(pageId ?? "-")"); onEvent?() }
+        func onPageView(pageId: String) { log.append("page:\(pageId)"); onEvent?() }
+        func onCloseRequested() { log.append("close"); onEvent?() }
+        func onRenderFailed(_ failure: IamRenderFailure, detail: String) { log.append("failed:\(failure.rawValue):\(detail)"); onEvent?() }
+    }
+
+    private let page = """
+    <!doctype html><html><head><style>body{margin:0}#c{height:120px}</style></head>
+    <body><div id="c"><button data-aoa-action="buy">Buy</button></div>
+    <script>
+      AppsOnAirIam.log('info', 'script ran ' + document.readyState);
+      AppsOnAirIam.on('init', function (init) {
+        AppsOnAirIam.log('info', 'init h=' + document.documentElement.getBoundingClientRect().height);
+        AppsOnAirIam.rendered(undefined, { page_id: 'p1' });
+      });
+    </script></body></html>
+    """
+
+    private func load(_ html: String, listener: Listener) -> (IamWebView, IamRenderSession) {
+        let web = IamWebView()
+        web.view.frame = CGRect(x: 0, y: 0, width: 320, height: 600)
+        // A cold WebKit start in the simulator can take longer than the 5 s production limit.
+        let session = IamRenderSession(listener: listener, timeoutMs: 30_000)
+        let initPayload = IamBridgeProtocol.initPayload(IamRenderEnvironment(viewportWidth: 320, viewportHeight: 600), language: "en",
+                                                        isPreview: false, position: "MODAL", sdkVersion: "test")
+        web.load(IamHtmlDocument.prepare(html, bootstrap: IamBridgeScript.build(initPayload: initPayload), theme: "light"), session: session)
+        return (web, session)
+    }
+
+    private func waitFor(_ listener: Listener, timeout: TimeInterval = 30, _ done: @escaping ([String]) -> Bool) {
+        let exp = expectation(description: "bridge")
+        var fulfilled = false
+        let check = {
+            if !fulfilled && done(listener.log) { fulfilled = true; exp.fulfill() }
+        }
+        listener.onEvent = check
+        check()
+        wait(for: [exp], timeout: timeout)
+    }
+
+    func testRenderedHeightIsContentNotFrame_andTapReachesSdk() {
+        let listener = Listener()
+        let (web, _) = load(page, listener: listener)
+        waitFor(listener) { $0.contains { $0.hasPrefix("rendered:") } }
+        let rendered = listener.log.first { $0.hasPrefix("rendered:") }!
+        let height = Int(rendered.split(separator: ":")[1])!
+        XCTAssertEqual(height, 120, "content height, not the 600 pt frame: \(listener.log)")
+        XCTAssertTrue(rendered.hasSuffix(":p1"))
+
+        web.view.evaluateJavaScript("document.querySelector('[data-aoa-action]').click()", completionHandler: nil)
+        waitFor(listener) { $0.contains("action:buy:p1") }
+
+        // A page can't navigate the WebView away (item 43): the bridge keeps working afterwards.
+        web.view.evaluateJavaScript("location.href = 'https://example.com/'; setTimeout(function(){ AppsOnAirIam.close() }, 300)",
+                                    completionHandler: nil)
+        waitFor(listener) { $0.contains("close") }
+        XCTAssertEqual(web.view.url?.host, "iam.appsonair.invalid")
+        web.destroy()
+    }
+
+    func testBridgeCannotBeReplaced() {
+        let listener = Listener()
+        let html = """
+        <!doctype html><html><head></head><body><div style="height:50px"></div><script>
+          try { window.AppsOnAirIam = { rendered: function(){} }; } catch (e) {}
+          try { AppsOnAirIam._receive = null; } catch (e) {}
+          AppsOnAirIam.rendered();
+        </script></body></html>
+        """
+        let (web, _) = load(html, listener: listener)
+        waitFor(listener) { $0.contains { $0.hasPrefix("rendered:") } }
+        // 50 px of content plus the body's default 8 px margins.
+        XCTAssertEqual(listener.log.first, "rendered:66:-")
+        web.destroy()
+    }
+
+    func testViewportIsDeviceWidth() {
+        let listener = Listener()
+        let html = """
+        <!doctype html><html><head></head><body><script>
+          AppsOnAirIam.log('info', 'innerWidth=' + window.innerWidth + ' ready=' + document.readyState);
+          AppsOnAirIam.rendered(window.innerWidth);
+        </script></body></html>
+        """
+        let (web, _) = load(html, listener: listener)
+        waitFor(listener) { $0.contains { $0.hasPrefix("rendered:") } }
+        XCTAssertEqual(listener.log.first, "rendered:320:-", "not the 980 px desktop layout")
+        web.destroy()
+    }
+}
+
+/// The real presenter: SDK window, container, WebView, reveal and dismiss. Needs a window scene.
+@MainActor
+final class IamPresenterRuntimeTests: XCTestCase {
+
+    func testRealPresenterShowsCountsAndCloses() throws {
+        try XCTSkipIf(IamWindows.activeScene() == nil, "no active window scene in this test host")
+        let events = RecordingEvents()
+        let html = """
+        <!doctype html><html><head></head><body style="margin:0"><div style="height:140px">
+          <button id="x" data-aoa-action="close">Close</button></div>
+          <script>AppsOnAirIam.on('init', function(){ AppsOnAirIam.rendered(undefined, { page_id: 'p1' }); });</script>
+        </body></html>
+        """
+        let m = IamMessageParser.parse(IamJSON.object([
+            "id": .string("rt"), "layout": .string("MODAL"), "html": .string(html),
+            "actions": .array([.object(["id": .string("close"), "type": .string("CLOSE")])]),
+        ])).message!
+        let presenter = IamPresenter(message: m, listener: events, moreQueued: { false }, language: "en") { _ in
+            IamSystemActionEffects(urlHandler: { nil }, presenterWindow: { nil })
+        }
+        XCTAssertTrue(presenter.show())
+        let shown = expectation(description: "shown")
+        let poll = Timer.scheduledTimer(withTimeInterval: 0.1, repeats: true) { _ in
+            MainActor.assumeIsolated { if events.log.contains("did:rt") { shown.fulfill() } }
+        }
+        wait(for: [shown], timeout: 30)
+        poll.invalidate()
+        XCTAssertEqual(events.log.prefix(3), ["will:rt", "did:rt", "page:p1"])
+        XCTAssertNotNil(presenter.activeWindow)
+        XCTAssertEqual(presenter.activeWindow?.isUserInteractionEnabled, true)
+
+        presenter.dismiss(.closeButton)
+        let closed = expectation(description: "closed")
+        let poll2 = Timer.scheduledTimer(withTimeInterval: 0.05, repeats: true) { _ in
+            MainActor.assumeIsolated { if events.log.contains("dismissed:rt:CLOSE_BUTTON") { closed.fulfill() } }
+        }
+        wait(for: [closed], timeout: 5)
+        poll2.invalidate()
+        XCTAssertNil(presenter.activeWindow)
+    }
+
+    /// The app's willDisplay pauses IAM, which dismisses the display from inside the callback:
+    /// it must not be counted as shown (item 81).
+    func testDismissFromWillDisplayIsNotCounted() throws {
+        try XCTSkipIf(IamWindows.activeScene() == nil, "no active window scene in this test host")
+        final class DismissingEvents: IamPresenterListener {
+            var log: [String] = []
+            weak var presenter: IamPresenter?
+            func onWillDisplay(_ m: IamMessage) -> Bool { log.append("will"); presenter?.dismiss(.paused); return true }
+            func onPrevented(_ m: IamMessage) { log.append("prevented") }
+            func onDisplayed(_ m: IamMessage, timeToVisibleMs: Int?) { log.append("did") }
+            func onClickRecorded(_ m: IamMessage, _ r: InAppClickResult) {}
+            func onClick(_ m: IamMessage, _ r: InAppClickResult) {}
+            func onPageView(_ m: IamMessage, pageId: String) { log.append("page") }
+            func onWillDismiss(_ m: IamMessage, reason: InAppDismissReason) {}
+            func onDismissed(_ m: IamMessage, reason: InAppDismissReason, wasDisplayed: Bool) { log.append("dismissed:\(wasDisplayed)") }
+            func onError(_ m: IamMessage, code: PushError.Code, detail: String) {}
+        }
+        let events = DismissingEvents()
+        let html = """
+        <!doctype html><html><head></head><body><div style="height:100px">x</div>
+          <script>AppsOnAirIam.on('init', function(){ AppsOnAirIam.rendered(undefined, { page_id: 'p1' }); });</script>
+        </body></html>
+        """
+        let m = IamMessageParser.parse(IamJSON.object(["id": .string("re"), "layout": .string("MODAL"), "html": .string(html)])).message!
+        let presenter = IamPresenter(message: m, listener: events, moreQueued: { false }, language: "en") { _ in
+            IamSystemActionEffects(urlHandler: { nil }, presenterWindow: { nil })
+        }
+        events.presenter = presenter
+        XCTAssertTrue(presenter.show())
+        let done = expectation(description: "dismissed")
+        let poll = Timer.scheduledTimer(withTimeInterval: 0.1, repeats: true) { _ in
+            MainActor.assumeIsolated { if events.log.contains(where: { $0.hasPrefix("dismissed") }) { done.fulfill() } }
+        }
+        wait(for: [done], timeout: 30)
+        poll.invalidate()
+        XCTAssertEqual(events.log, ["will", "dismissed:false"], "never counted, no page view")
+        XCTAssertNil(presenter.activeWindow)
+    }
+}

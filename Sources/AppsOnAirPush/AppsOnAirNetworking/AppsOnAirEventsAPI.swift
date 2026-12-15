@@ -81,6 +81,7 @@ enum AppsOnAirEventsAPI {
         request.setValue(AppPushService.shared._appId,    forHTTPHeaderField: "X-App-Id")
         request.setValue(AppsOnAirDeviceInfo.sdkVersion,  forHTTPHeaderField: "X-SDK-Version")
         request.setValue("ios",                           forHTTPHeaderField: "X-Platform")
+        request.setValue(AppsOnAirIamBridge.headerValue, forHTTPHeaderField: AppsOnAirIamBridge.headerName)
         request.httpBody = httpBody
 
         AppPushService.log("EventsAPI: POST /v1/events/delivered notifId=\(notificationId)", level: .debug)
@@ -133,6 +134,7 @@ enum AppsOnAirEventsAPI {
         request.setValue(AppPushService.shared._appId,    forHTTPHeaderField: "X-App-Id")
         request.setValue(AppsOnAirDeviceInfo.sdkVersion,  forHTTPHeaderField: "X-SDK-Version")
         request.setValue("ios",                           forHTTPHeaderField: "X-Platform")
+        request.setValue(AppsOnAirIamBridge.headerValue, forHTTPHeaderField: AppsOnAirIamBridge.headerName)
         request.httpBody = httpBody
 
         AppPushService.log("EventsAPI: POST /v1/events/opened notifId=\(notificationId)", level: .debug)
@@ -185,6 +187,7 @@ enum AppsOnAirEventsAPI {
         request.setValue(AppPushService.shared._appId,    forHTTPHeaderField: "X-App-Id")
         request.setValue(AppsOnAirDeviceInfo.sdkVersion,  forHTTPHeaderField: "X-SDK-Version")
         request.setValue("ios",                           forHTTPHeaderField: "X-Platform")
+        request.setValue(AppsOnAirIamBridge.headerValue, forHTTPHeaderField: AppsOnAirIamBridge.headerName)
         request.httpBody = httpBody
 
         AppPushService.log("EventsAPI: POST /v1/events/clicked notifId=\(notificationId) actionId=\(actionId)", level: .debug)

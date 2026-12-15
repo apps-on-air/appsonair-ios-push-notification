@@ -49,16 +49,17 @@ For full documentation visit [documentation.appsonair.com](https://documentation
 9. [Badge Count](#badge-count)
 10. [GDPR Consent](#gdpr-consent)
 11. [Silent Push](#silent-push)
-12. [Swizzling](#swizzling)
-13. [Notification Service Extension](#notification-service-extension)
-14. [Notification Content Extension](#notification-content-extension)
-15. [Background Fetch](#background-fetch)
-16. [Push Payload Reference](#push-payload-reference)
-17. [Full API Reference](#full-api-reference)
-18. [PushListener Protocol](#pushlistener-protocol)
-19. [Error Codes](#error-codes)
-20. [Simulator Notes](#simulator-notes)
-21. [Troubleshooting](#troubleshooting)
+12. [In-App Messages](#in-app-messages)
+13. [Swizzling](#swizzling)
+14. [Notification Service Extension](#notification-service-extension)
+15. [Notification Content Extension](#notification-content-extension)
+16. [Background Fetch](#background-fetch)
+17. [Push Payload Reference](#push-payload-reference)
+18. [Full API Reference](#full-api-reference)
+19. [PushListener Protocol](#pushlistener-protocol)
+20. [Error Codes](#error-codes)
+21. [Simulator Notes](#simulator-notes)
+22. [Troubleshooting](#troubleshooting)
 
 ---
 
@@ -757,6 +758,65 @@ These iOS settings must be active on the test device or silent push will never b
 
 ---
 
+## In-App Messages
+
+In-app messages are built and scheduled in the AppsOnAir console and shown inside your app as a banner, a centred card or a full screen. Nothing to set up: `initialize()` starts them, and they show once the backend turns them on for your app. All calls below are main-thread only.
+
+```swift
+// Hold messages back (e.g. during checkout). The one on screen closes with reason `.paused`.
+AppPushService.InAppMessages.paused = true
+
+// Triggers that messages can match: text (≤ 512 characters), numbers or booleans.
+AppPushService.InAppMessages.addTrigger("level", value: 5)
+AppPushService.InAppMessages.addTriggers(["cart_items": 3, "premium": false])
+AppPushService.InAppMessages.removeTriggers(["cart_items"])
+
+// Lifecycle and clicks. Listeners are held until removed.
+final class IamEvents: InAppLifecycleListener, InAppClickListener {
+    func iamWillDisplay(event: InAppWillDisplayEvent) {
+        // event.preventDefault() keeps it from showing; it's then skipped for this session.
+    }
+    func iamDidDismiss(event: InAppDismissEvent) { print(event.reason) }
+    func iamDidClick(event: InAppClickEvent) {
+        let r = event.result // actionId, actionType, url, urlTarget, pageId, customName, customData, closingMessage
+    }
+}
+let events = IamEvents()
+AppPushService.InAppMessages.addLifecycleListener(events)
+AppPushService.InAppMessages.addClickListener(events)
+
+// Open OPEN_URL / DEEP_LINK taps yourself. Return true when you handled it.
+AppPushService.InAppMessages.setUrlHandler { result in
+    guard let url = result.url, url.hasPrefix("myapp://") else { return false }
+    // route inside the app
+    return true
+}
+
+// Told the answer after a LOCATION_PROMPT action.
+AppPushService.InAppMessages.setLocationPermissionHandler { granted in print("location:", granted) }
+```
+
+```objc
+// Objective-C
+AOAInAppMessages.paused = NO;
+[AOAInAppMessages addTrigger:@"level" value:@5];
+[AOAInAppMessages addLifecycleListener:self];   // AOAInAppLifecycleListener
+[AOAInAppMessages addClickListener:self];       // AOAInAppClickListener
+[AOAInAppMessages setUrlHandler:^BOOL(AOAInAppClickResult *result) { return NO; }];
+```
+
+Notes:
+
+- **Errors** (`iamFetchFailed`, `iamRenderTimeout`, `iamRenderFailed`, `iamActionRejected`, `iamUnsupportedMessage`) arrive through `PushListener.onError`. See [Error Codes](#error-codes).
+- **Consent:** with `consentRequired` on, nothing is fetched, shown or reported until `consentGiven` is true.
+- **Deep links** open only your app: one of its own URL schemes (`CFBundleURLTypes`) or a universal link.
+- **Location prompt** needs `NSLocationWhenInUseUsageDescription` in Info.plist; without it the action is rejected.
+- **Language** follows `User.setLanguage(_:)`, falling back to the base language, then English.
+- **Test previews** ("Send test" in the console) arrive as a push and show at once, even while paused. They are handled before your push listeners, which don't see them.
+- **Trying out a template** without the console: `AppPushService.Debug.showInAppMessage(json)` shows one entry of the `inapp/{lang}.json` `messages` array as a test preview (no triggers, nothing sent or counted; listeners are still told). It returns `false` and logs why when the JSON isn't a valid message. Development only. The example app's `DummyInAppMessages.swift` has one sample per layout.
+
+---
+
 ## Swizzling
 
 Swizzling is **on by default** — the SDK hooks APNs token and notification delegate methods automatically, so the AppDelegate needs no push code. This also holds in React Native and Flutter apps, and when another component owns `UNUserNotificationCenter.current().delegate` (for example Notifee, a Flutter plugin, or your own AppDelegate): the SDK hooks that delegate so AppsOnAir pushes still reach it, and the delegate's own code keeps running. Forwarding the callbacks by hand as well is harmless — each notification is processed once.
@@ -1305,6 +1365,7 @@ Every public method and property. Swift and ObjC side by side.
 | | Swift | Objective-C |
 |---|---|---|
 | Log Level | `AppPushService.Debug.logLevel` | `[AOAPushDebug logLevel]` / `[AOAPushDebug setLogLevel:]` |
+| Show In-App Message | `AppPushService.Debug.showInAppMessage(_:)` | `[AOAPushDebug showInAppMessage:]` |
 
 ### `AppPushService.User` / `AOAPushUser`
 
@@ -1355,6 +1416,18 @@ Every public method and property. Swift and ObjC side by side.
 | Clear All | `Notifications.clearAllNotifications()` | `[AOAPushNotifications clearAllNotifications]` |
 | Remove by ID | `Notifications.removeNotification(withIdentifier:)` | `[AOAPushNotifications removeNotificationWithIdentifier:]` |
 | Remove by IDs | `Notifications.removeNotifications(withIdentifiers:)` | `[AOAPushNotifications removeNotificationsWithIdentifiers:]` |
+
+### `AppPushService.InAppMessages` / `AOAInAppMessages`
+
+| Method / Property | Swift | Objective-C |
+|---|---|---|
+| Pause | `InAppMessages.paused` | `AOAInAppMessages.paused` |
+| Add Trigger(s) | `InAppMessages.addTrigger(_:value:)`, `addTriggers(_:)` | `[AOAInAppMessages addTrigger:value:]`, `addTriggers:` |
+| Remove Trigger(s) | `InAppMessages.removeTrigger(_:)`, `removeTriggers(_:)`, `clearTriggers()` | `removeTrigger:`, `removeTriggers:`, `clearTriggers` |
+| Lifecycle Listener | `InAppMessages.addLifecycleListener(_:)` / `removeLifecycleListener(_:)` | `addLifecycleListener:` / `removeLifecycleListener:` |
+| Click Listener | `InAppMessages.addClickListener(_:)` / `removeClickListener(_:)` | `addClickListener:` / `removeClickListener:` |
+| URL Handler | `InAppMessages.setUrlHandler(_:)` | `setUrlHandler:` |
+| Location Result | `InAppMessages.setLocationPermissionHandler(_:)` | `setLocationPermissionHandler:` |
 
 ### `AppsOnAirBackgroundSync` / `AOAPushBackgroundSync`
 
@@ -1426,6 +1499,12 @@ Errors come through `onError` in `PushListener`. Swift gets a `PushError` enum; 
 | `notInitialized` | SDK method called before `initialize()` | Call `initialize()` first |
 | `permissionDenied` | User denied notification permission | Guide user to Settings → Notifications |
 | `apnsRegistrationFailed` | APNs registration failed | Verify Push Notifications capability |
+| `apnsCallbackNotReceived` | No APNs callback after registering | Usually another library proxies the AppDelegate; see [Swizzling](#swizzling) |
+| `iamFetchFailed` | In-app messages file couldn't be fetched and nothing is saved | Check connectivity; retried automatically |
+| `iamRenderTimeout` | An in-app message didn't report `rendered` within 5 s | Check the message HTML in the console |
+| `iamRenderFailed` | An in-app message failed to load (page error, WebView crash) | Check the message HTML; it's retried once |
+| `iamActionRejected` | A tapped action was refused (unknown id, blocked URL, no app for the link, missing location string) | Fix the action in the console or the app's Info.plist |
+| `iamUnsupportedMessage` | A message needs a newer SDK | Update the SDK |
 | `unknown` | Unexpected error | Check the error message for details |
 
 ---
