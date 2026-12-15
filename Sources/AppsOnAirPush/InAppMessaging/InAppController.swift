@@ -521,10 +521,20 @@ final class IamRuntime {
 
     func addLifecycleListener(_ l: InAppLifecycleListener) {
         if !lifecycleListeners.contains(where: { $0 === l }) { lifecycleListeners.append(l) }
+        warmUpForListeners()
     }
     func removeLifecycleListener(_ l: InAppLifecycleListener) { lifecycleListeners.removeAll { $0 === l } }
     func addClickListener(_ l: InAppClickListener) {
         if !clickListeners.contains(where: { $0 === l }) { clickListeners.append(l) }
+        warmUpForListeners()
+    }
+
+    /// An app with in-app listeners uses in-app messages: warm a WebView even before the backend
+    /// turns IAM on (or when it never sends the config), so its first message, a test preview
+    /// included, doesn't wait for WebKit to start. Only once initialized; the pool decides the rest.
+    private func warmUpForListeners() {
+        guard engine != nil, !(lifecycleListeners.isEmpty && clickListeners.isEmpty) else { return }
+        IamWebViewPool.shared.warmUp()
     }
     func removeClickListener(_ l: InAppClickListener) { clickListeners.removeAll { $0 === l } }
 
@@ -581,6 +591,7 @@ final class IamRuntime {
         e.events = pub
         e.paused = paused
         engine = e
+        warmUpForListeners() // listeners added before initialize()
         previews = IamPreviews(
             show: { [weak e] in e?.showPreview($0) },
             isForeground: { UIApplication.shared.applicationState == .active },
