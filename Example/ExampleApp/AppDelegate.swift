@@ -1,124 +1,67 @@
 import UIKit
 import AppsOnAir_AppPush
 
-class AppDelegate: NSObject, UIApplicationDelegate, PushListener,
-                   NotificationPermissionObserver, NotificationLifecycleListener,
-                   NotificationClickListener, PushSubscriptionObserver, UserStateObserver {
+/// initialize() must run before any other SDK call, which is why it lives here rather than in
+/// a view — application(_:didFinishLaunchingWithOptions:) is the one place guaranteed to run first.
+///
+/// There is no appId parameter: AppsOnAir Core reads "AppsonairAppId" from Info.plist.
+///
+/// The listeners are registered here too, not in a view: a notification tap that launches the
+/// app is reported before any view exists. Everything they hear goes to the main screen's log.
+class AppDelegate: NSObject, UIApplicationDelegate, PushListener, NotificationClickListener {
+
+    private var log: EventLog { EventLog.main }
 
     func application(
         _ application: UIApplication,
         didFinishLaunchingWithOptions launchOptions: [UIApplication.LaunchOptionsKey: Any]? = nil
     ) -> Bool {
-        AppsOnAirBackgroundSync.registerHandlers()
-        AppPushService.initialize(debug: true, swizzle: true)
-        AppPushService.setListener(self)
-        AppPushService.Notifications.addPermissionObserver(self)
-        AppPushService.Notifications.addForegroundLifecycleListener(self)
-        AppPushService.Notifications.addClickListener(self)
-        AppPushService.User.pushSubscription.addObserver(self)
-        AppPushService.User.addObserver(self)
-        AppPushService.requestPermission()
-        AppsOnAirBackgroundSync.scheduleIfNeeded()
+        // Set the log level BEFORE initialize() or the initialization logs themselves are lost.
+        AppPushService.Debug.logLevel = .verbose
 
-        AppPushService.onSilentPushReceived = { userInfo, completion in
-            print("==============================")
-            print("[SilentPush] RECEIVED")
-            print("[SilentPush] Full userInfo: \(userInfo)")
-            let notifId   = userInfo["notification_id"] as? String ?? "-"
-            let customKey = userInfo["custom_key"] as? String ?? "-"
-            let type      = userInfo["type"] as? String ?? "-"
-            print("[SilentPush] notification_id : \(notifId)")
-            print("[SilentPush] custom_key      : \(customKey)")
-            print("[SilentPush] type            : \(type)")
-            print("[SilentPush] Calling completion(.newData)")
-            print("==============================")
-            let display = "id=\(notifId) custom_key=\(customKey)"
-            Task { @MainActor in
-                SDKState.shared.liveSilentPushEvent = display
-            }
+        // BGTaskScheduler handlers must be registered before launch finishes.
+        AppsOnAirBackgroundSync.registerHandlers()
+
+        // swizzle: true — the SDK captures the APNs token and notification taps itself.
+        AppPushService.initialize(swizzle: true)
+
+        // Register before anything else so no callback is missed.
+        AppPushService.setListener(self)
+        AppPushService.Notifications.addClickListener(self)
+
+        // Here, not in a view: a silent push can wake a killed app with no UI.
+        AppPushService.onSilentPushReceived = { [log] userInfo, completion in
+            print("[ExampleApp] Silent push received: \(userInfo)")
+            log.log("silent: \(userInfo)")
             completion(.newData)
         }
 
+        AppsOnAirBackgroundSync.scheduleIfNeeded()
         return true
-    }
-
-    // MARK: - PushListener
-
-    func onAPNsTokenUpdated(token: String, environment: APNsEnvironment) {
-        print("==============================")
-        print("APNs TOKEN:", token)
-        print("Environment:", environment.rawValue)
-        print("==============================")
-        let env = environment == .sandbox ? "sandbox" : "production"
-        Task { @MainActor in
-            let state = SDKState.shared
-            state.apnsToken = token
-            state.apnsEnvironment = env
-            state.liveTokenEvent = "[\(env)] \(token.prefix(16))…"
-        }
-    }
-
-    func onNotificationReceived(notification: PushNotification) {
-        print("RECEIVED — id:\(notification.id ?? "-") title:\(notification.title ?? "-")")
-        let display = "title=\(notification.title ?? "(nil)") id=\(notification.id ?? "(nil)")"
-        Task { @MainActor in
-            SDKState.shared.liveReceivedEvent = display
-        }
-    }
-
-    func onNotificationOpened(notification: PushNotification) {
-        print("OPENED — id:\(notification.id ?? "-") title:\(notification.title ?? "-")")
-        let display = "title=\(notification.title ?? "(nil)") id=\(notification.id ?? "(nil)")"
-        Task { @MainActor in
-            SDKState.shared.liveOpenedEvent = display
-        }
-    }
-
-    func onError(_ error: PushError) {
-        print("ERROR [\(error.code)] \(error.message)")
-        let display = "code=\(error.code) \(error.message)"
-        Task { @MainActor in
-            SDKState.shared.liveErrorEvent = display
-        }
-    }
-
-    // MARK: - NotificationPermissionObserver
-
-    func onNotificationPermissionDidChange(_ permission: Bool) {
-        let display = permission ? "granted (observer)" : "not granted (observer)"
-        Task { @MainActor in
-            SDKState.shared.permissionGranted = display
-        }
-    }
-
-    // MARK: - NotificationLifecycleListener
-
-    func onWillDisplay(event: NotificationWillDisplayEvent) {
-        print("[AppDelegate] will display: \(event.notification.title ?? "-")")
-        // Allow the system banner — do NOT call event.preventDefault()
     }
 
     // MARK: - NotificationClickListener
 
     func onClick(event: NotificationClickEvent) {
-        print("[AppDelegate] click — title=\(event.notification.title ?? "-") actionId=\(event.result.actionId ?? "(body tap)")")
+        // actionId is nil for a body tap, set for an action button.
+        log.log("clicked: \(event.notification.title ?? "-") action=\(event.result.actionId ?? "nil")")
     }
 
-    // MARK: - PushSubscriptionObserver
+    // MARK: - PushListener
 
-    func onPushSubscriptionDidChange(state: PushSubscriptionChangedState) {
-        let display = state.current.optedIn ? "YES (observer)" : "NO (observer)"
-        Task { @MainActor in
-            SDKState.shared.optedIn = display
-        }
+    func onAPNsTokenUpdated(token: String, environment: APNsEnvironment) {
+        log.log("token [\(environment.rawValue)]: \(token.prefix(24))…")
     }
 
-    // MARK: - UserStateObserver
+    func onNotificationReceived(notification: PushNotification) {
+        log.log("received: \(notification.title ?? "-") / \(notification.body ?? "-")")
+    }
 
-    func onUserStateDidChange(state: UserChangedState) {
-        let display = state.current.externalId ?? "(nil — observer)"
-        Task { @MainActor in
-            SDKState.shared.externalId = display
-        }
+    func onNotificationOpened(notification: PushNotification) {
+        log.log("opened: id=\(notification.id ?? "-")")
+    }
+
+    func onError(_ error: PushError) {
+        log.log("ERROR [\(error.code)] \(error.message)")
     }
 }

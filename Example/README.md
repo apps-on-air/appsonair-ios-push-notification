@@ -1,7 +1,11 @@
 # AppsOnAir iOS Push Notification — Example App
 
-A SwiftUI example app demonstrating every feature of the AppsOnAir iOS push notification SDK:
-push permission, tags, aliases, email, badge, background sync, NSE rich media, NCE long-press image, and silent push.
+A SwiftUI example app for the AppsOnAir iOS push notification SDK, laid out like the Android example app.
+
+- **Main screen:** permission, login/logout, language, tags, email, aliases, opt in/out, badge and clearing notifications, each with its own input. Everything the SDK reports back (token, received, opened, clicks, silent pushes, errors) goes to the log at the bottom.
+- **In-app messages screen:** sample messages for every layout (shown locally as test previews, no console needed), triggers, `paused`, a URL handler switch and "Open another screen". Lifecycle and click events go to that screen's log.
+
+The app also sets up background sync, the NSE (rich media) and the NCE (long-press image).
 
 ---
 
@@ -117,14 +121,15 @@ curl -X POST https://push.appsonair.com/v1/notifications \
 
 | Feature | How to check |
 |---|---|
-| Permission dialog | Appears on first launch |
-| Subscription ID | Tap "Subscription ID" row — value appears |
-| APNs token | Appears in "Live Events" section after launch |
+| Permission dialog | Tap "requestPermission()" |
+| Subscription ID | Logged as "subscription: …" on launch (once registered) |
+| APNs token | Logged as "token [sandbox]: …" after launch |
 | NSE (image thumbnail) | Push arrives with image in banner thumbnail |
 | NCE (full image) | Long-press the banner — full-width image appears |
-| Foreground notification | Send push while app is open — "Notification Received" row updates |
-| Tap / open event | Tap a notification — "Notification Opened" row updates |
-| Silent push | Send `content-available: 1` payload — "Silent Push Received" row updates |
+| Foreground notification | Send push while app is open — "received: …" is logged |
+| Tap / open event | Tap a notification — "opened: …" and "clicked: …" are logged |
+| Silent push | Send `content-available: 1` payload — "silent: …" is logged |
+| In-app messages | Open the in-app messages demo, tap a sample — it shows, and its events are logged |
 
 ---
 

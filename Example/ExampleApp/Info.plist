@@ -23,6 +23,11 @@
     <string>development</string>
     <key>CFBundleDisplayName</key>
     <string>AOA Push Example</string>
+
+    <!-- Only so the in-app messages demo can show a LOCATION_PROMPT action: the SDK asks for
+         location only when the app declares this key, and never reads a location. -->
+    <key>NSLocationWhenInUseUsageDescription</key>
+    <string>Only used by the in-app messages demo to show a location prompt. The app never reads your location.</string>
     <key>UISupportedInterfaceOrientations</key>
     <array>
         <string>UIInterfaceOrientationPortrait</string>
