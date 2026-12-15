@@ -813,6 +813,7 @@ Notes:
 - **Location prompt** needs `NSLocationWhenInUseUsageDescription` in Info.plist; without it the action is rejected.
 - **Language** follows `User.setLanguage(_:)`, falling back to the base language, then English.
 - **Test previews** ("Send test" in the console) arrive as a push and show at once, even while paused. They are handled before your push listeners, which don't see them.
+- **Trying out a template** without the console: `AppPushService.Debug.showInAppMessage(json)` shows one entry of the `inapp/{lang}.json` `messages` array as a test preview (no triggers, nothing sent or counted; listeners are still told). It returns `false` and logs why when the JSON isn't a valid message. Development only. The example app's `DummyInAppMessages.swift` has one sample per layout.
 
 ---
 
@@ -1364,6 +1365,7 @@ Every public method and property. Swift and ObjC side by side.
 | | Swift | Objective-C |
 |---|---|---|
 | Log Level | `AppPushService.Debug.logLevel` | `[AOAPushDebug logLevel]` / `[AOAPushDebug setLogLevel:]` |
+| Show In-App Message | `AppPushService.Debug.showInAppMessage(_:)` | `[AOAPushDebug showInAppMessage:]` |
 
 ### `AppPushService.User` / `AOAPushUser`
 

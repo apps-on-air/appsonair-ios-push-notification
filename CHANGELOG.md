@@ -3,6 +3,7 @@
 - New `AppPushService.InAppMessages` / `AOAInAppMessages` API: `paused`, `addTrigger(s)` / `removeTrigger(s)` / `clearTriggers`, `add/removeLifecycleListener`, `add/removeClickListener`, `setUrlHandler`, `setLocationPermissionHandler`.
 - **Breaking** (pre-release IAM API): `setListener` / `InAppListener` / `AOAIamListener` are replaced by the lifecycle and click listeners; `InAppError` and `iamDidError` are removed, and IAM errors now arrive through `PushListener.onError` with the new codes `iamFetchFailed`, `iamRenderTimeout`, `iamRenderFailed`, `iamActionRejected` and `iamUnsupportedMessage`; `addTrigger(name:value:)` is now `addTrigger(_:value:)`; the URL handler receives the click result.
 - Every SDK request now sends `X-Iam-Bridge-Version`.
+- New `AppPushService.Debug.showInAppMessage(_:)` / `[AOAPushDebug showInAppMessage:]`: shows an in-app message built by the app as a test preview, for trying out templates without the console (as on Android).
 
 ## 1.0.9-beta
 - Bumped minimum `AppsOnAir-Core` dependency to `1.3.0` in both SPM (`Package.swift`) and CocoaPods (`AppsOnAir-AppPush.podspec`).

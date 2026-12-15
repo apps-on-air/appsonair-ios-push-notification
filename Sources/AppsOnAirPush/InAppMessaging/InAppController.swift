@@ -600,6 +600,26 @@ final class IamRuntime {
         }
     }
 
+    /// A message from the app itself, shown as a test preview (`Debug.showInAppMessage`): no
+    /// triggers, audience, schedule or frequency checks, no events sent and nothing counted.
+    func showLocalPreview(_ json: String) -> Bool {
+        guard let e = engine else {
+            AppPushService.log("IAM: showInAppMessage() before initialize() — nothing shown.", level: .warn)
+            return false
+        }
+        guard let parsed = IamJSON.parse(json), parsed.object != nil else {
+            AppPushService.log("IAM: showInAppMessage(): not a JSON object.", level: .error)
+            return false
+        }
+        let result = IamMessageParser.parse(parsed)
+        if !result.problems.isEmpty {
+            AppPushService.log("IAM: showInAppMessage(): \(result.problems.joined(separator: "; "))", level: .warn)
+        }
+        guard let message = result.message else { return false }
+        e.showPreview(message)
+        return true
+    }
+
     /// Bumped per snapshot: a slower parse of an older file never overwrites a newer one.
     private var publishGeneration = 0
 
