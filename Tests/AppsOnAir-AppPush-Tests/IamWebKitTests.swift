@@ -29,8 +29,7 @@ final class IamWebKitTests: XCTestCase {
     </script></body></html>
     """
 
-    private func load(_ html: String, listener: Listener) -> (IamWebView, IamRenderSession) {
-        let web = IamWebView()
+    private func load(_ html: String, listener: Listener, into web: IamWebView = IamWebView()) -> (IamWebView, IamRenderSession) {
         web.view.frame = CGRect(x: 0, y: 0, width: 320, height: 600)
         // A cold WebKit start in the simulator can take longer than the 5 s production limit.
         let session = IamRenderSession(listener: listener, timeoutMs: 30_000)
@@ -49,6 +48,72 @@ final class IamWebKitTests: XCTestCase {
         listener.onEvent = check
         check()
         wait(for: [exp], timeout: timeout)
+    }
+
+    private func waitUntil(timeout: TimeInterval = 30, _ condition: () -> Bool) -> Bool {
+        let deadline = Date().addingTimeInterval(timeout)
+        while !condition() && Date() < deadline { RunLoop.main.run(until: Date().addingTimeInterval(0.05)) }
+        return condition()
+    }
+
+    /// The blank page `reset()` loads must pass the navigation check: WebKit's `about:blank` URL
+    /// parses differently from `URL(string:)`, and the old path check blocked it.
+    func testResetBlanksThePage() {
+        let listener = Listener()
+        let (web, _) = load(page, listener: listener)
+        waitFor(listener) { $0.contains { $0.hasPrefix("rendered:") } }
+        web.reset()
+        XCTAssertTrue(waitUntil(timeout: 10) { web.view.url?.absoluteString == "about:blank" },
+                      "still showing \(web.view.url?.absoluteString ?? "nil")")
+    }
+
+    /// A closed message's WebView goes back to the pool even with nothing queued: a new WebView
+    /// costs WebKit a content-process start, seconds when cold.
+    func testClosedMessageWebViewIsKeptForTheNext() {
+        let pool = IamWebViewPool.shared
+        pool.trim("test")
+        let listener = Listener()
+        let renderer = IamHtmlRenderer(listener: listener)
+        let first = renderer.render(html: page, env: IamRenderEnvironment(viewportWidth: 320, viewportHeight: 600),
+                                    language: "en", position: "MODAL", isPreview: true)
+        first.frame = CGRect(x: 0, y: 0, width: 320, height: 600)
+        renderer.dismiss()
+        XCTAssertTrue(pool.hasIdle, "kept")
+        XCTAssertTrue(pool.acquire().view === first, "the next message reuses it")
+        pool.trim("test")
+    }
+
+    /// A reused WebView (blanked by reset) renders the next message.
+    func testReusedViewRendersNextMessage() {
+        let first = Listener()
+        let (web, _) = load(page, listener: first)
+        waitFor(first) { $0.contains { $0.hasPrefix("rendered:") } }
+        web.reset()
+        let second = Listener()
+        _ = load(page, listener: second, into: web)
+        waitFor(second) { $0.contains { $0.hasPrefix("rendered:") } }
+        XCTAssertFalse(second.log.contains { $0.hasPrefix("failed:") }, "\(second.log)")
+    }
+
+    /// A pre-warmed WebView (pool warm-up) loads its empty page, then renders a message normally.
+    func testPrewarmedViewRendersMessage() {
+        let web = IamWebView()
+        web.prewarm()
+        XCTAssertTrue(waitUntil { web.view.url == IamWebView.prewarmURL && !web.view.isLoading }, "warm page loaded")
+        let listener = Listener()
+        _ = load(page, listener: listener, into: web)
+        waitFor(listener) { $0.contains { $0.hasPrefix("rendered:") } }
+        XCTAssertFalse(listener.log.contains { $0.hasPrefix("failed:") }, "\(listener.log)")
+    }
+
+    /// A message loaded while the warm page is still loading replaces it without a failure.
+    func testMessageLoadedDuringPrewarmRenders() {
+        let web = IamWebView()
+        web.prewarm()
+        let listener = Listener()
+        _ = load(page, listener: listener, into: web)
+        waitFor(listener) { $0.contains { $0.hasPrefix("rendered:") } }
+        XCTAssertFalse(listener.log.contains { $0.hasPrefix("failed:") }, "\(listener.log)")
     }
 
     func testRenderedHeightIsContentNotFrame_andTapReachesSdk() {
@@ -119,7 +184,7 @@ final class IamPresenterRuntimeTests: XCTestCase {
             "id": .string("rt"), "layout": .string("MODAL"), "html": .string(html),
             "actions": .array([.object(["id": .string("close"), "type": .string("CLOSE")])]),
         ])).message!
-        let presenter = IamPresenter(message: m, listener: events, moreQueued: { false }, language: "en") { _ in
+        let presenter = IamPresenter(message: m, listener: events, language: "en") { _ in
             IamSystemActionEffects(urlHandler: { nil }, presenterWindow: { nil })
         }
         XCTAssertTrue(presenter.show())
@@ -167,7 +232,7 @@ final class IamPresenterRuntimeTests: XCTestCase {
         </body></html>
         """
         let m = IamMessageParser.parse(IamJSON.object(["id": .string("re"), "layout": .string("MODAL"), "html": .string(html)])).message!
-        let presenter = IamPresenter(message: m, listener: events, moreQueued: { false }, language: "en") { _ in
+        let presenter = IamPresenter(message: m, listener: events, language: "en") { _ in
             IamSystemActionEffects(urlHandler: { nil }, presenterWindow: { nil })
         }
         events.presenter = presenter

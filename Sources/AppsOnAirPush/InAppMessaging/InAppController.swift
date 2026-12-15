@@ -553,8 +553,8 @@ final class IamRuntime {
                 },
                 warn: { AppPushService.log("IAM: \($0)", level: .warn) }
             ),
-            displayFactory: { [weak self] message, listener, moreQueued in
-                self?.presenter(message, listener, moreQueued) ?? IamNullDisplay(message: message, listener: listener)
+            displayFactory: { [weak self] message, listener in
+                self?.presenter(message, listener) ?? IamNullDisplay(message: message, listener: listener)
             },
             canPresent: { IamWindows.activeScene() != nil },
             startCheck: startCheck.map { check in
@@ -660,9 +660,9 @@ final class IamRuntime {
         return (out, problems.filter { $0.contains(IamMessageParser.needsNewerBridge) })
     }
 
-    private func presenter(_ message: IamMessage, _ listener: IamPresenterListener, _ moreQueued: @escaping () -> Bool) -> IamDisplay {
+    private func presenter(_ message: IamMessage, _ listener: IamPresenterListener) -> IamDisplay {
         let language = IamController.shared.snapshot.messagesLanguage ?? AppPushService.shared.language
-        return IamPresenter(message: message, listener: listener, moreQueued: moreQueued, language: language) { [weak self] presenter in
+        return IamPresenter(message: message, listener: listener, language: language) { [weak self] presenter in
             IamSystemActionEffects(urlHandler: { self?.urlHandler }, presenterWindow: { [weak presenter] in presenter?.activeWindow },
                                    overlayChanged: { [weak presenter] up in presenter?.overlayChanged(isUp: up) })
         }

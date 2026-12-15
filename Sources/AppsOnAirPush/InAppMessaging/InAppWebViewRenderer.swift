@@ -60,6 +60,22 @@ final class IamWebView: NSObject {
         view.loadHTMLString(preparedHtml, baseURL: IamHtmlDocument.baseURL)
     }
 
+    /// Loads an empty page. WebKit starts its web-content process on a view's first load, which
+    /// takes seconds on a cold start: done here, the first message doesn't wait for it.
+    ///
+    /// Its own URL, not the message base URL: a message loaded while this page is still loading
+    /// must not have its one allowed navigation used up by this page's (late) policy check. A
+    /// late check for this page is then simply blocked.
+    func prewarm() {
+        guard !isDestroyed else { return }
+        expectedLoad = Self.prewarmURL
+        view.loadHTMLString(Self.prewarmDocument, baseURL: Self.prewarmURL)
+    }
+
+    static let prewarmURL = URL(string: "https://iam.appsonair.invalid/warm")!
+
+    static let prewarmDocument = "<!doctype html><html><head><meta charset=\"utf-8\"></head><body></body></html>"
+
     /// Sends an envelope built by `IamBridgeProtocol` to the page.
     func send(_ envelope: String) {
         guard !isDestroyed else { return }
@@ -129,11 +145,15 @@ extension IamWebView: WKNavigationDelegate {
         session?.fail(.loadError, detail: "main document: \(error.localizedDescription)")
     }
 
-    /// Scheme, host and path equal (`about:blank` has neither host nor path).
+    /// Scheme, host and path equal. `about:` URLs are compared as text: they have no host or
+    /// path, and the URL WebKit reports for `about:blank` parses its path differently from
+    /// `URL(string: "about:blank")`, so a path check blocked the SDK's own blank page.
     static func sameDocument(_ a: URL, _ b: URL) -> Bool {
-        a.scheme?.lowercased() == b.scheme?.lowercased() && a.host?.lowercased() == b.host?.lowercased()
+        let scheme = a.scheme?.lowercased()
+        guard scheme == b.scheme?.lowercased() else { return false }
+        if scheme == "about" { return a.absoluteString.lowercased() == b.absoluteString.lowercased() }
+        return a.host?.lowercased() == b.host?.lowercased()
             && (a.path.isEmpty ? "/" : a.path) == (b.path.isEmpty ? "/" : b.path) && a.query == nil
-            && (a.scheme != "about" || a.absoluteString == b.absoluteString)
     }
 
     func webViewWebContentProcessDidTerminate(_ webView: WKWebView) {
@@ -179,19 +199,21 @@ private final class IamWeakScriptHandler: NSObject, WKScriptMessageHandler {
 
 /// At most one idle WebView (master §8.6), so the first message doesn't pay for WebKit start-up:
 ///
-/// - Warmed after the current frame, when a message is eligible but none is showing or about to
-///   (a message that shows creates its own), and never while one is in use.
-/// - Kept after a message while more are queued.
+/// - Warmed 1 s after it is asked for (clear of app launch) while IAM is on and no message is
+///   showing or about to (a message that shows creates its own), and never while one is in use.
+///   It loads an empty page so WebKit's web-content process is running before a message needs it.
+/// - Kept after a message closes, so the next one reuses it instead of starting a new WebView.
 /// - Dropped after 5 min idle, when the app goes to the background, and on memory warnings.
 @MainActor
 final class IamWebViewPool {
 
     static let shared = IamWebViewPool()
     static let idleTimeoutMs = 5 * 60 * 1000
+    static let warmUpDelayMs = 1_000
 
     private var warm: IamWebView?
     private var inUse = 0
-    private var warmUpScheduled = false
+    private var pendingWarmUp: IamCancellable?
     private var idleTimer: IamCancellable?
     private var observers: [NSObjectProtocol] = []
     var schedule: IamScheduler = iamMainScheduler
@@ -219,10 +241,11 @@ final class IamWebViewPool {
         return IamWebView()
     }
 
-    /// Keeps `view` for the next message when `keep`, else drops it.
+    /// Keeps `view` for the next message when `keep`, else drops it. Never kept in the
+    /// background, where the pool holds nothing.
     func release(_ view: IamWebView, keep: Bool) {
         inUse = max(0, inUse - 1)
-        guard keep, !view.isDestroyed, warm == nil else {
+        guard keep, !view.isDestroyed, warm == nil, UIApplication.shared.applicationState != .background else {
             view.destroy()
             return
         }
@@ -230,18 +253,18 @@ final class IamWebViewPool {
         park(view)
     }
 
-    /// Creates the idle WebView after the current frame, if still nothing uses one.
+    /// Creates the idle WebView and starts WebKit in it after `warmUpDelayMs`, if still nothing
+    /// uses one.
     func warmUp() {
-        guard warm == nil, inUse == 0, !warmUpScheduled else { return }
-        warmUpScheduled = true
-        DispatchQueue.main.async {
-            MainActor.assumeIsolated {
-                let pool = IamWebViewPool.shared
-                pool.warmUpScheduled = false
-                guard pool.warm == nil, pool.inUse == 0, UIApplication.shared.applicationState != .background else { return }
-                AppPushService.log("IAM: WebView warmed up.", level: .debug)
-                pool.park(IamWebView())
-            }
+        guard warm == nil, inUse == 0, pendingWarmUp == nil else { return }
+        pendingWarmUp = schedule(Self.warmUpDelayMs) { [weak self] in
+            guard let self else { return }
+            self.pendingWarmUp = nil
+            guard self.warm == nil, self.inUse == 0, UIApplication.shared.applicationState != .background else { return }
+            let view = IamWebView()
+            view.prewarm()
+            AppPushService.log("IAM: WebView warmed up.", level: .debug)
+            self.park(view)
         }
     }
 
@@ -256,6 +279,7 @@ final class IamWebViewPool {
 
     func trim(_ reason: String = "trim") {
         idleTimer?.cancel(); idleTimer = nil
+        pendingWarmUp?.cancel(); pendingWarmUp = nil
         guard let w = warm else { return }
         AppPushService.log("IAM: idle WebView dropped (\(reason)).", level: .debug)
         w.destroy()
@@ -306,11 +330,12 @@ final class IamHtmlRenderer: IamRenderListener {
     func setTheme(_ theme: String) { webView?.send(IamBridgeProtocol.theme(theme)) }
     func setVisible(_ visible: Bool) { webView?.setVisible(visible) }
 
-    /// The message is closing: the page is ignored from now on; the WebView is kept when `moreQueued`.
-    func dismiss(moreQueued: Bool) {
+    /// The message is closing: the page is ignored from now on. The WebView goes back to the pool
+    /// for the next message: a new one costs WebKit a content process start (seconds when cold).
+    func dismiss() {
         session?.end()
         session = nil
-        if let w = webView { pool.release(w, keep: moreQueued) }
+        if let w = webView { pool.release(w, keep: true) }
         webView = nil
     }
 

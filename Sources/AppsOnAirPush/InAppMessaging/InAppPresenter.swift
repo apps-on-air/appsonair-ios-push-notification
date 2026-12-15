@@ -402,7 +402,6 @@ final class IamPresenter: NSObject, IamDisplay, IamRenderListener, IamActionHost
     private let message: IamMessage
     /// Strong: the engine's relay lives only as long as this display needs it (item 68).
     private let listener: IamPresenterListener
-    private let moreQueued: () -> Bool
     private let language: String
     private let effectsFactory: (IamPresenter) -> IamActionEffects
 
@@ -427,11 +426,10 @@ final class IamPresenter: NSObject, IamDisplay, IamRenderListener, IamActionHost
 
     private var observers: [NSObjectProtocol] = []
 
-    init(message: IamMessage, listener: IamPresenterListener, moreQueued: @escaping () -> Bool, language: String,
+    init(message: IamMessage, listener: IamPresenterListener, language: String,
          effectsFactory: @escaping (IamPresenter) -> IamActionEffects) {
         self.message = message
         self.listener = listener
-        self.moreQueued = moreQueued
         self.language = language
         self.effectsFactory = effectsFactory
     }
@@ -498,7 +496,7 @@ final class IamPresenter: NSObject, IamDisplay, IamRenderListener, IamActionHost
         closeOverlay(animated: false)
         observers.forEach(NotificationCenter.default.removeObserver)
         observers.removeAll()
-        renderer?.dismiss(moreQueued: moreQueued())
+        renderer?.dismiss()
         renderer = nil
         executor = nil
         let wasKey = window?.isKeyWindow ?? false

@@ -118,7 +118,7 @@ final class IamDisplayEngineTests: XCTestCase {
         showFails = false
         engine = IamDisplayEngine(
             triggers: triggers, state: state, eligibility: eligibility,
-            displayFactory: { [unowned self] m, l, _ in
+            displayFactory: { [unowned self] m, l in
                 let d = FakeDisplay(m, l)
                 d.showSucceeds = !self.showFails
                 self.displays.append(d)
@@ -355,7 +355,7 @@ final class IamDisplayEngineTests: XCTestCase {
         var weakDisplays: [WeakDisplay] = []
         engine = IamDisplayEngine(
             triggers: triggers, state: state, eligibility: eligibility,
-            displayFactory: { m, l, _ in let d = WeakDisplay(m, l); weakDisplays.append(d); return d },
+            displayFactory: { m, l in let d = WeakDisplay(m, l); weakDisplays.append(d); return d },
             canPresent: { true }, schedule: clock.schedule,
             uptime: { [unowned self] in self.clock.now }, wallClock: { [unowned self] in self.clock.now })
         engine.events = events
@@ -377,7 +377,7 @@ final class IamDisplayEngineTests: XCTestCase {
         var warmUps = 0
         engine = IamDisplayEngine(
             triggers: triggers, state: state, eligibility: eligibility,
-            displayFactory: { [unowned self] m, l, _ in let d = FakeDisplay(m, l); self.displays.append(d); return d },
+            displayFactory: { [unowned self] m, l in let d = FakeDisplay(m, l); self.displays.append(d); return d },
             canPresent: { true }, schedule: clock.schedule,
             uptime: { [unowned self] in self.clock.now }, wallClock: { [unowned self] in self.clock.now },
             warmUp: { warmUps += 1 })
@@ -391,6 +391,32 @@ final class IamDisplayEngineTests: XCTestCase {
         XCTAssertEqual(warmUps, 1, "not while a message shows")
     }
 
+    /// IAM on with nothing eligible yet: still warm, so a test preview or a message that arrives
+    /// later doesn't wait for WebKit to start. IAM off: never.
+    func testWarmUpFollowsIamSwitchNotEligibility() {
+        var warmUps = 0
+        func makeEngine() -> IamDisplayEngine {
+            IamDisplayEngine(
+                triggers: triggers, state: state, eligibility: eligibility,
+                displayFactory: { [unowned self] m, l in let d = FakeDisplay(m, l); self.displays.append(d); return d },
+                canPresent: { true }, schedule: clock.schedule,
+                uptime: { [unowned self] in self.clock.now }, wallClock: { [unowned self] in self.clock.now },
+                warmUp: { warmUps += 1 })
+        }
+
+        engine = makeEngine()
+        engine.onSnapshot(IamFixtures.snapshot(nowMs: clock.now), parsed: [])
+        engine.onSessionStarted()
+        XCTAssertEqual(warmUps, 1, "IAM on, no messages")
+
+        warmUps = 0
+        engine = makeEngine()
+        engine.onSnapshot(IamFixtures.snapshot(nowMs: clock.now) { $0.isIAMEnabled = false },
+                          parsed: [IamFixtures.message(id: "t", extra: #""triggers":[[{"kind":"CUSTOM","property":"k","operator":"EXISTS"}]]"#)])
+        engine.onSessionStarted()
+        XCTAssertEqual(warmUps, 0, "IAM off")
+    }
+
     func testStartAtTimerRunsStartCheck() {
         // items 25, 30: at start_at, a jittered start check decides.
         var checks = 0
@@ -398,7 +424,7 @@ final class IamDisplayEngineTests: XCTestCase {
         var refreshes = 0
         engine = IamDisplayEngine(
             triggers: triggers, state: state, eligibility: eligibility,
-            displayFactory: { [unowned self] m, l, _ in let d = FakeDisplay(m, l); self.displays.append(d); return d },
+            displayFactory: { [unowned self] m, l in let d = FakeDisplay(m, l); self.displays.append(d); return d },
             canPresent: { true }, schedule: clock.schedule,
             uptime: { [unowned self] in self.clock.now }, wallClock: { [unowned self] in self.clock.now },
             startCheck: { _, done in checks += 1; done(answer) },

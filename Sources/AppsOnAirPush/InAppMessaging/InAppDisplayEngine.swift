@@ -50,7 +50,7 @@ protocol IamDisplay: AnyObject {
     func dismiss(_ reason: InAppDismissReason)
 }
 
-typealias IamDisplayFactory = @MainActor (_ message: IamMessage, _ listener: IamPresenterListener, _ moreQueued: @escaping @MainActor () -> Bool) -> IamDisplay
+typealias IamDisplayFactory = @MainActor (_ message: IamMessage, _ listener: IamPresenterListener) -> IamDisplay
 
 // MARK: - Queue
 
@@ -297,12 +297,10 @@ final class IamDisplayEngine {
             appOpen: false
         )
         var recheck: Int?
-        var anyEligible = false
         var queued = 0
         for m in messages {
             if skippedThisSession.contains(m.id) || queue.contains(m.id) || showing?.message.id == m.id { continue }
             if eligibility.check(m, snapshot, clock) != nil { continue }
-            anyEligible = true
             if !mayShowAgain(m) { continue }
             context.appOpen = !appOpenHandled.contains(m.id)
             let result = IamTriggerEvaluator.evaluate(m.delivery, context)
@@ -322,9 +320,10 @@ final class IamDisplayEngine {
         }
         armStartTimer(clock)
         pump()
-        // Warm a WebView only when nothing is showing or about to: a message that shows makes
-        // its own (item 74).
-        if anyEligible && showing == nil && queue.isEmpty { warmUp() }
+        // IAM is on: warm a WebView so the first message (a trigger, a test preview) doesn't wait
+        // for WebKit to start. Only when nothing is showing or about to: a message that shows
+        // makes its own (item 74).
+        if snapshot.config.isIAMEnabled && showing == nil && queue.isEmpty { warmUp() }
     }
 
     /// Re-trigger rule (§8.5): after showing in this process, only a changed trigger key brings it back.
@@ -431,7 +430,7 @@ final class IamDisplayEngine {
     private func show(_ entry: IamDisplayQueue.Entry) {
         let message = entry.message
         let relay = Relay(engine: self, entry: entry)
-        let display = displayFactory(message, relay, { [weak self] in !(self?.queue.isEmpty ?? true) })
+        let display = displayFactory(message, relay)
         showing = (message, display, relay)
         debug("showing \(message.id).")
         // False without a dismiss reported: the scene went away since `canPresent()`. That is
