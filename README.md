@@ -104,7 +104,15 @@ Set the version rule to **Up to Next Minor Version** from `1.0.8-beta` — this 
 >
 > Mixing CocoaPods (main app) with SPM (extensions) also keeps working.
 
+CocoaPods Trunk became read-only on 2 December 2026, so new versions are published to the
+[AppsOnAir specs repo](https://github.com/apps-on-air/cocoapods-specs). Add **both** `source` lines
+to the top of your `Podfile`: once a Podfile declares any `source`, CocoaPods stops adding Trunk
+on its own, and your other pods need it.
+
 ```ruby
+source 'https://github.com/apps-on-air/cocoapods-specs.git'
+source 'https://cdn.cocoapods.org/'
+
 # '>= 1.0.8-beta', '< 1.1' — accepts patch releases automatically; blocks minor bumps.
 target 'MyApp' do
   pod 'AppsOnAir-AppPush', '>= 1.0.8-beta', '< 1.1'
@@ -118,6 +126,11 @@ target 'MyNotificationContentExtension' do
   pod 'AppsOnAir-AppPush-ContentExt', '>= 1.0.8-beta', '< 1.1'
 end
 ```
+
+Then run `pod install --repo-update`. If `pod install` fails with
+`could not find compatible versions for pod "AppsOnAir-AppPush"` or
+`Unable to find a specification for AppsOnAir-...`, the `source` lines are missing or your local
+copy of the specs repo is out of date: add them and run `pod repo update`.
 
 ---
 
