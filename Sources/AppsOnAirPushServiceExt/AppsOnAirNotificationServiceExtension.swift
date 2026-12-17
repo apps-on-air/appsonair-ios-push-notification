@@ -465,12 +465,12 @@ public enum AppPushServiceExtension {
         // from earlier notifications) rather than clobbering them. `getNotificationCategories`
         // is a local query against usernoted — no network — so a 1 s ceiling is generous
         // headroom against the NSE's overall 25 s / 30 s budget, not a realistic wait.
-        let center = UNUserNotificationCenter.current()
+        let box = CategoryRegistration(center: UNUserNotificationCenter.current(), category: category)
         let semaphore = DispatchSemaphore(value: 0)
-        center.getNotificationCategories { existing in
+        box.center.getNotificationCategories { existing in
             var merged = existing.filter { $0.identifier != identifier }
-            merged.insert(category)
-            center.setNotificationCategories(merged)
+            merged.insert(box.category)
+            box.center.setNotificationCategories(merged)
             semaphore.signal()
         }
         _ = semaphore.wait(timeout: .now() + 1)
@@ -584,7 +584,7 @@ public enum AppPushServiceExtension {
         let session = URLSession(configuration: config)
 
         let semaphore = DispatchSemaphore(value: 0)
-        var succeeded = false
+        let result = DeliveryResult()
         let task = session.dataTask(with: request) { _, response, error in
             defer { semaphore.signal() }
             guard error == nil, let http = response as? HTTPURLResponse else {
@@ -592,13 +592,13 @@ public enum AppPushServiceExtension {
                       error?.localizedDescription ?? "unknown error")
                 return
             }
-            succeeded = (200..<300).contains(http.statusCode)
+            result.succeeded = (200..<300).contains(http.statusCode)
             NSLog("[AppPushService NSE] POST /v1/events/delivered HTTP %d", http.statusCode)
         }
         task.resume()
         _ = semaphore.wait(timeout: .now() + timeout)
         session.finishTasksAndInvalidate()
-        return succeeded
+        return result.succeeded
     }
 
     private static let eventDeliveredURLString = EnvironmentConfig.eventDelivered
@@ -732,6 +732,26 @@ public enum AppPushServiceExtension {
     }
 
     // MARK: Concurrency helpers
+
+    /// `UNUserNotificationCenter` / `UNNotificationCategory` aren't `Sendable` (strict as of
+    /// the iOS 27 SDK); this lets them cross into `getNotificationCategories`' completion
+    /// handler. Safe: both are only read there, and the caller blocks on a semaphore.
+    private struct CategoryRegistration: @unchecked Sendable {
+        let center: UNUserNotificationCenter
+        let category: UNNotificationCategory
+    }
+
+    /// Lock-guarded flag written by the delivered-receipt completion handler and read
+    /// after the semaphore wait, so the write is never a data race.
+    private final class DeliveryResult: @unchecked Sendable {
+        private let lock = NSLock()
+        private var value = false
+
+        var succeeded: Bool {
+            get { lock.lock(); defer { lock.unlock() }; return value }
+            set { lock.lock(); value = newValue; lock.unlock() }
+        }
+    }
 
     /// Thread-safe sink for attachments produced by concurrent downloads.
     private final class AttachmentCollector: @unchecked Sendable {

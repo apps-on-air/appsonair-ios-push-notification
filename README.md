@@ -7,19 +7,6 @@ Add push notifications to your iOS app in minutes. The SDK handles APNs device r
 - **Analytics** — delivered, opened, and clicked events tracked automatically across foreground, background, and killed states
 - **Flexible** — works with UIKit, SwiftUI, and Objective-C; swizzling is optional
 
-> [!WARNING]
-> **Beta release — not for production use.**
->
-> `1.0.8-beta` is an early access release intended for evaluation, integration testing, and
-> prototype builds. Do not ship this version in a production app or a build with a large user base.
->
-> - The public API may change between releases without a deprecation period.
-> - Breaking changes are not restricted to major versions while the SDK is in beta.
-> - Behavior in production-scale environments has not been fully validated.
->
-> Use a patch-permissive constraint so patch releases flow through automatically, and re-test
-> your integration on every upgrade.
-
 For full documentation visit [documentation.appsonair.com](https://documentation.appsonair.com).
 
 ---
@@ -66,8 +53,8 @@ For full documentation visit [documentation.appsonair.com](https://documentation
 
 | | Minimum |
 |---|---|
-| iOS | 15.0 |
-| Xcode | 16.2+ (SPM) · 16+ (CocoaPods) |
+| iOS | 15.0 (tested through iOS 27) |
+| Xcode | 16.2+ (SPM) · 16+ (CocoaPods) · Xcode 27 supported |
 | Swift | 6.2 (SPM) · 5.9 (CocoaPods) |
 | Objective-C | Fully supported via `AOA*` facade classes |
 
@@ -104,7 +91,15 @@ Set the version rule to **Up to Next Minor Version** from `1.0.8-beta` — this 
 >
 > Mixing CocoaPods (main app) with SPM (extensions) also keeps working.
 
+CocoaPods Trunk became read-only on 2 December 2026, so new versions are published to the
+[AppsOnAir specs repo](https://github.com/apps-on-air/cocoapods-specs). Add **both** `source` lines
+to the top of your `Podfile`: once a Podfile declares any `source`, CocoaPods stops adding Trunk
+on its own, and your other pods need it.
+
 ```ruby
+source 'https://github.com/apps-on-air/cocoapods-specs.git'
+source 'https://cdn.cocoapods.org/'
+
 # '>= 1.0.8-beta', '< 1.1' — accepts patch releases automatically; blocks minor bumps.
 target 'MyApp' do
   pod 'AppsOnAir-AppPush', '>= 1.0.8-beta', '< 1.1'
@@ -118,6 +113,35 @@ target 'MyNotificationContentExtension' do
   pod 'AppsOnAir-AppPush-ContentExt', '>= 1.0.8-beta', '< 1.1'
 end
 ```
+
+Then run `pod install --repo-update`. If `pod install` fails with
+`could not find compatible versions for pod "AppsOnAir-AppPush"` or
+`Unable to find a specification for AppsOnAir-...`, the `source` lines are missing or your local
+copy of the specs repo is out of date: add them and run `pod repo update`.
+
+#### Xcode 27
+
+Xcode 27 can only build for iOS 15.0 and later. Two pods that `AppsOnAir-AppPush` depends on (`AppsOnAir-Core` and `ReachabilitySwift`) still set iOS 12.0 as their minimum, so `pod install` succeeds but the build fails with:
+
+```
+The iOS Simulator deployment target 'IPHONEOS_DEPLOYMENT_TARGET' is set to 12.0, but the range of supported deployment target versions is 15.0 to 27.x.
+```
+
+Raise every pod's minimum to 15.0 in your `Podfile` (merge this into your existing `post_install` block if you already have one), then run `pod install` again:
+
+```ruby
+post_install do |installer|
+  installer.pods_project.targets.each do |target|
+    target.build_configurations.each do |config|
+      if config.build_settings['IPHONEOS_DEPLOYMENT_TARGET'].to_f < 15.0
+        config.build_settings['IPHONEOS_DEPLOYMENT_TARGET'] = '15.0'
+      end
+    end
+  end
+end
+```
+
+Swift Package Manager users don't need this.
 
 ---
 

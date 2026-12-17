@@ -1,3 +1,8 @@
+# New AppsOnAir pod versions are published to our own specs repo (CocoaPods Trunk
+# is read-only since 2 Dec 2026). Keep both lines: the second one is Trunk itself.
+source 'https://github.com/apps-on-air/cocoapods-specs.git'
+source 'https://cdn.cocoapods.org/'
+
 platform :ios, '15.0'
 
 # =============================================================================
@@ -26,7 +31,7 @@ platform :ios, '15.0'
 # -----------------------------------------------------------------------------
 target 'ExampleApp' do
   use_frameworks!
-  pod 'AppsOnAir-AppPush', '1.0.9-beta'
+  pod 'AppsOnAir-AppPush', '1.0.10-beta'
 end
 
 # -----------------------------------------------------------------------------
