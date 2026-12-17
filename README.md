@@ -7,19 +7,6 @@ Add push notifications to your iOS app in minutes. The SDK handles APNs device r
 - **Analytics** — delivered, opened, and clicked events tracked automatically across foreground, background, and killed states
 - **Flexible** — works with UIKit, SwiftUI, and Objective-C; swizzling is optional
 
-> [!WARNING]
-> **Beta release — not for production use.**
->
-> `1.0.8-beta` is an early access release intended for evaluation, integration testing, and
-> prototype builds. Do not ship this version in a production app or a build with a large user base.
->
-> - The public API may change between releases without a deprecation period.
-> - Breaking changes are not restricted to major versions while the SDK is in beta.
-> - Behavior in production-scale environments has not been fully validated.
->
-> Use a patch-permissive constraint so patch releases flow through automatically, and re-test
-> your integration on every upgrade.
-
 For full documentation visit [documentation.appsonair.com](https://documentation.appsonair.com).
 
 ---
