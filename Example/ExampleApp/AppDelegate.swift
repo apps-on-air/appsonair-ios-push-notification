@@ -1,4 +1,5 @@
 import UIKit
+import CoreLocation
 import AppsOnAir_AppPush
 
 /// initialize() must run before any other SDK call, which is why it lives here rather than in
@@ -21,6 +22,11 @@ class AppDelegate: NSObject, UIApplicationDelegate, PushListener, NotificationCl
 
         // BGTaskScheduler handlers must be registered before launch finishes.
         AppsOnAirBackgroundSync.registerHandlers()
+
+        // The SDK asks for location (a LOCATION_PROMPT action) only in an app that links
+        // CoreLocation itself: it never links it. Using it here keeps it linked, and the log
+        // shows where the permission stands before testing a location prompt.
+        log.log("location permission: \(Self.describe(CLLocationManager().authorizationStatus))")
 
         // swizzle: true — the SDK captures the APNs token and notification taps itself.
         AppPushService.initialize(swizzle: true)
@@ -63,5 +69,18 @@ class AppDelegate: NSObject, UIApplicationDelegate, PushListener, NotificationCl
 
     func onError(_ error: PushError) {
         log.log("ERROR [\(error.code)] \(error.message)")
+    }
+}
+
+private extension AppDelegate {
+    static func describe(_ status: CLAuthorizationStatus) -> String {
+        switch status {
+        case .notDetermined: return "not asked yet"
+        case .denied: return "denied"
+        case .restricted: return "restricted"
+        case .authorizedWhenInUse: return "allowed while using"
+        case .authorizedAlways: return "allowed always"
+        @unknown default: return "unknown (\(status.rawValue))"
+        }
     }
 }

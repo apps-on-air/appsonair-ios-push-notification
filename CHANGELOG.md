@@ -9,7 +9,7 @@
 - No built-in CDN: nothing is fetched until the registration or session response sends `cdnDomains` (the `blob.appsonair.com` fallback and its first-launch prefetch are gone). A CDN domain may now carry a path prefix, such as `appsonair-local.b-cdn.net/app-details`; files are fetched from `https://{domain}/{appId}/…`.
 - Debug builds can point at another AppsOnAir server with `AppsOnAirPushBaseURL` in Info.plist (an https URL, such as `https://push.dev.appsonair.com/`). Release builds ignore it and always use production.
 - New `AppPushService.Debug.showInAppMessage(_:)` / `[AOAPushDebug showInAppMessage:]`: shows an in-app message built by the app as a test preview, for trying out templates without the console (as on Android).
-- The example app now matches the Android example: one screen with inputs for every user call and an on-screen log, and an in-app messages screen with sample messages for each layout, triggers, pause and a URL handler.
+- The example app now matches the Android example: one screen with inputs for every user call and an on-screen log, and an in-app messages screen with sample messages for each layout, triggers, pause and a URL handler. It also has a full-screen location prompt sample (a LOCATION_PROMPT action), and links CoreLocation so that action can ask.
 
 ## 1.0.9-beta
 - Bumped minimum `AppsOnAir-Core` dependency to `1.3.0` in both SPM (`Package.swift`) and CocoaPods (`AppsOnAir-AppPush.podspec`).
