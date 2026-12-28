@@ -574,7 +574,7 @@ final class IamRuntime {
                     Task { @MainActor in done(await check.run(saved: saved, language: lang)) }
                 }
             },
-            requestMessagesRefresh: { IamController.shared.refreshMessages("newer file at start_at") },
+            requestMessagesRefresh: { reason in IamController.shared.refreshMessages(reason) },
             warmUp: { IamWebViewPool.shared.warmUp() }
         )
         let pub = IamPublicEvents(

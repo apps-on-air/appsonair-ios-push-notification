@@ -428,7 +428,7 @@ final class IamDisplayEngineTests: XCTestCase {
             canPresent: { true }, schedule: clock.schedule,
             uptime: { [unowned self] in self.clock.now }, wallClock: { [unowned self] in self.clock.now },
             startCheck: { _, done in checks += 1; done(answer) },
-            requestMessagesRefresh: { refreshes += 1 },
+            requestMessagesRefresh: { _ in refreshes += 1 },
             jitterMs: { 2_000 })
         let start = clock.now + 60_000
         let m = IamFixtures.message(id: "s", extra: #""status":"SCHEDULED","start_at":\#(start)"#)
@@ -449,6 +449,138 @@ final class IamDisplayEngineTests: XCTestCase {
         engine.onSnapshot(IamFixtures.snapshot(nowMs: clock.now), parsed: [m2])
         clock.advance(12_000)
         XCTAssertEqual(refreshes, 1)
+    }
+
+    // MARK: A newer file drops the message on screen
+
+    private func messagesFile(_ ids: [String]) -> String {
+        #"{"v":1,"messages":["# + ids.map { IamFixtures.messageJSON(id: $0) }.joined(separator: ",") + "]}"
+    }
+
+    private func loadFile(_ messages: [IamMessage], fetchedAtMs: Int? = nil) {
+        var snap = IamFixtures.snapshot(nowMs: clock.now, messages: messagesFile(messages.map { $0.id }))
+        if let at = fetchedAtMs { snap.messages = IamFixtures.file(messagesFile(messages.map { $0.id }), fetchedAtMs: at) }
+        engine.onSnapshot(snap, parsed: messages)
+    }
+
+    func testMessageOnScreenClosesWithExpiredWhenANewerFileDropsIt() {
+        let a = IamFixtures.message(id: "a"), b = IamFixtures.message(id: "b")
+        loadFile([a, b])
+        engine.onSessionStarted()
+        XCTAssertEqual(engine.showingId, "a")
+        displays[0].appear()
+
+        loadFile([b])
+        XCTAssertEqual(displays[0].dismissedWith, .expired)
+        clock.advance(IamDisplayEngine.gapMs)
+        XCTAssertEqual(engine.showingId, "b", "the queue moves on")
+    }
+
+    func testMessageOnScreenStaysWhenStillInTheFileEditedThereOrTheFileIsMissing() {
+        let a = IamFixtures.message(id: "a")
+        loadFile([a])
+        engine.onSessionStarted()
+        displays[0].appear()
+
+        loadFile([a])
+        let edited = IamFixtures.message(id: "a", extra: #""priority":3"#)
+        loadFile([edited])
+        var noFile = IamFixtures.snapshot(nowMs: clock.now)
+        noFile.messages = nil
+        engine.onSnapshot(noFile, parsed: [])
+        XCTAssertNil(displays[0].dismissedWith)
+        XCTAssertEqual(engine.showingId, "a")
+    }
+
+    func testPreviewOnScreenIsNotClosedByANewerFile() {
+        loadFile([])
+        engine.onSessionStarted()
+        engine.showPreview(IamFixtures.message(id: "p"))
+        XCTAssertEqual(engine.showingId, "p")
+        loadFile([IamFixtures.message(id: "other")])
+        XCTAssertNil(displays[0].dismissedWith)
+    }
+
+    // MARK: App-open freshness hold
+
+    private var pendingCheck: ((IamStartCheck.Decision) -> Void)?
+    private var checks = 0
+    private var refreshReasons: [String] = []
+
+    private func useEngineWithStartCheck() {
+        pendingCheck = nil; checks = 0; refreshReasons = []
+        engine = IamDisplayEngine(
+            triggers: triggers, state: state, eligibility: eligibility,
+            displayFactory: { [unowned self] m, l in let d = FakeDisplay(m, l); self.displays.append(d); return d },
+            canPresent: { true }, schedule: clock.schedule,
+            uptime: { [unowned self] in self.clock.now }, wallClock: { [unowned self] in self.clock.now },
+            startCheck: { [unowned self] _, done in self.checks += 1; self.pendingCheck = done },
+            requestMessagesRefresh: { [unowned self] in self.refreshReasons.append($0) },
+            jitterMs: { 0 })
+        engine.events = events
+    }
+
+    private var hourAgo: Int { clock.now - 3_600_000 }
+
+    func testAppOpenWithAnOldSavedFileShowsNothingUntilTheCdnConfirmsIt() {
+        useEngineWithStartCheck()
+        loadFile([IamFixtures.message(id: "a")], fetchedAtMs: hourAgo)
+        engine.onSessionStarted()
+        XCTAssertEqual(checks, 1)
+        XCTAssertNil(engine.showingId, "held")
+        pendingCheck?(.show)
+        XCTAssertEqual(engine.showingId, "a")
+    }
+
+    func testAppOpenNewerFileOnTheCdnAPausedMessageNeverShows() {
+        useEngineWithStartCheck()
+        loadFile([IamFixtures.message(id: "paused")], fetchedAtMs: hourAgo)
+        engine.onSessionStarted()
+        pendingCheck?(.refresh)
+        XCTAssertEqual(refreshReasons, ["newer file at app open"])
+        XCTAssertNil(engine.showingId)
+
+        clock.advance(300)
+        loadFile([IamFixtures.message(id: "fresh")])
+        XCTAssertEqual(engine.showingId, "fresh")
+        XCTAssertFalse(displays.contains { $0.message.id == "paused" })
+    }
+
+    func testAppOpenCheckNeverAnswersShowsFromTheSavedFileAfterTheLimit() {
+        useEngineWithStartCheck()
+        loadFile([IamFixtures.message(id: "a")], fetchedAtMs: hourAgo)
+        engine.onSessionStarted()
+        clock.advance(IamDisplayEngine.freshHoldMaxMs - 1)
+        XCTAssertNil(engine.showingId)
+        clock.advance(1)
+        XCTAssertEqual(engine.showingId, "a")
+    }
+
+    func testAppOpenFileFetchedMomentsAgoShowsAtOnceWithoutACheck() {
+        useEngineWithStartCheck()
+        loadFile([IamFixtures.message(id: "a")], fetchedAtMs: clock.now - 5_000)
+        engine.onSessionStarted()
+        XCTAssertEqual(checks, 0)
+        XCTAssertEqual(engine.showingId, "a")
+    }
+
+    func testAppOpenSavedFileLoadsAfterSessionStartThenChecks() {
+        useEngineWithStartCheck()
+        engine.onSessionStarted()
+        XCTAssertEqual(checks, 0, "no saved file yet")
+        loadFile([IamFixtures.message(id: "a")], fetchedAtMs: hourAgo)
+        XCTAssertEqual(checks, 1)
+        XCTAssertNil(engine.showingId)
+        pendingCheck?(.show)
+        XCTAssertEqual(engine.showingId, "a")
+    }
+
+    func testAppOpenHoldDoesNotDelayAPreview() {
+        useEngineWithStartCheck()
+        loadFile([], fetchedAtMs: hourAgo)
+        engine.onSessionStarted()
+        engine.showPreview(IamFixtures.message(id: "p"))
+        XCTAssertEqual(engine.showingId, "p")
     }
 }
 

@@ -121,6 +121,11 @@ struct IamDisplayQueue {
 /// - One timer for the soonest `SESSION_TIME` / `MIN_TIME_SINCE` condition that could become
 ///   true, and one for the soonest `start_at` (with 0–3 s jitter and a 2 s start check, item 30).
 ///   Both cancelled in the background (item 41).
+/// - App open: when the saved messages file is older than `freshFileMs`, the queue is held until
+///   `IamStartCheck` confirms it (or a newer file is downloaded), at most `freshHoldMaxMs`. So a
+///   message paused in the console does not flash up from the saved copy. Previews skip it.
+/// - A message on screen that a newer messages file no longer has (paused, ended or deleted)
+///   closes with EXPIRED; an edited one stays up.
 /// - Queue: one message at a time, 500 ms gap, held while paused or a message shows. The head is
 ///   re-checked just before it shows (item 38). No window to show on: held, and after 10 s it
 ///   goes behind messages queued since (item 39). A render failure requeues once, then skips for
@@ -134,6 +139,10 @@ final class IamDisplayEngine {
     static let startCheckTimeoutMs = 2_000
     static let maxRenderAttempts = 2
     static let maxTimerMs = 6 * 60 * 60 * 1000
+    /// A saved messages file younger than this is trusted at app open without a check.
+    static let freshFileMs = 30_000
+    /// Longest the app-open hold waits (check + a download) before showing from the saved file.
+    static let freshHoldMaxMs = 4_000
 
     private let triggers: IamTriggerStore
     private let state: IamDisplayState
@@ -144,7 +153,7 @@ final class IamDisplayEngine {
     private let uptime: () -> Int
     private let wallClock: () -> Int
     private let startCheck: ((IamSnapshot, @escaping @MainActor (IamStartCheck.Decision) -> Void) -> Void)?
-    private let requestMessagesRefresh: () -> Void
+    private let requestMessagesRefresh: (_ reason: String) -> Void
     private let jitterMs: () -> Int
     private let warmUp: () -> Void
     /// Lifecycle, click and error events go out from here.
@@ -184,6 +193,12 @@ final class IamDisplayEngine {
     private var pumpTimer: IamCancellable?
     private var windowWait: IamCancellable?
 
+    // App-open hold: nothing but previews shows until the saved messages file is known current.
+    private var holdForFreshFile = false
+    private var holdStartedWallMs = 0
+    private var holdCheckStarted = false
+    private var holdTimeout: IamCancellable?
+
     init(
         triggers: IamTriggerStore,
         state: IamDisplayState,
@@ -194,7 +209,7 @@ final class IamDisplayEngine {
         uptime: @escaping () -> Int = iamUptimeMs,
         wallClock: @escaping () -> Int = iamWallClockMs,
         startCheck: ((IamSnapshot, @escaping @MainActor (IamStartCheck.Decision) -> Void) -> Void)? = nil,
-        requestMessagesRefresh: @escaping () -> Void = {},
+        requestMessagesRefresh: @escaping (_ reason: String) -> Void = { _ in },
         jitterMs: @escaping () -> Int = { Int.random(in: 0...IamDisplayEngine.maxStartJitterMs) },
         warmUp: @escaping () -> Void = {}
     ) {
@@ -224,6 +239,7 @@ final class IamDisplayEngine {
         shownThisSession.removeAll()
         skippedThisSession.removeAll()
         preventedIds.removeAll()
+        beginFreshnessHold()
         evaluate("session start")
     }
 
@@ -254,6 +270,16 @@ final class IamDisplayEngine {
         if !next.config.isIAMEnabled { return stopAll(.system, why: "IAM turned off") }
         let byId = Dictionary(parsed.map { ($0.id, $0) }, uniquingKeysWith: { a, _ in a })
         queue.retain { $0.message.isPreview || byId[$0.message.id] == $0.message }
+        if holdForFreshFile {
+            if let file = next.messages, file.meta.fetchedAtMs >= holdStartedWallMs { endFreshnessHold("messages file is current") }
+            else { runFreshnessCheck() }
+        }
+        // A message on screen that a newer file no longer has was paused, ended or deleted: close it.
+        // Edited ones stay up. No messages file at all says nothing, and previews aren't in any file.
+        if next.messages != nil, let s = showing, !s.message.isPreview, byId[s.message.id] == nil {
+            debug("\(s.message.id) is no longer in the messages file — closing it (EXPIRED).")
+            s.display.dismiss(.expired)
+        }
         evaluate("new files")
     }
 
@@ -369,10 +395,51 @@ final class IamDisplayEngine {
                 switch decision {
                 case .show: self?.evaluate("start_at reached")
                 // The new file decides: onSnapshot evaluates again.
-                case .refresh: self?.requestMessagesRefresh()
+                case .refresh: self?.requestMessagesRefresh("newer file at start_at")
                 }
             }
         }
+    }
+
+    // MARK: App-open freshness hold
+
+    private func beginFreshnessHold() {
+        guard startCheck != nil else { return }
+        holdForFreshFile = true
+        holdCheckStarted = false
+        holdStartedWallMs = wallClock()
+        holdTimeout?.cancel()
+        holdTimeout = schedule(Self.freshHoldMaxMs) { [weak self] in
+            self?.holdTimeout = nil
+            self?.endFreshnessHold("CDN check took too long — showing from the saved file")
+        }
+        runFreshnessCheck()
+    }
+
+    /// One HEAD per hold, once the saved file is loaded. A file fetched moments ago needs none.
+    private func runFreshnessCheck() {
+        guard let check = startCheck, holdForFreshFile, !holdCheckStarted, let file = snapshot.messages else { return }
+        if wallClock() - file.meta.fetchedAtMs < Self.freshFileMs { return endFreshnessHold(nil) }
+        holdCheckStarted = true
+        debug("checking the saved messages file on the CDN before showing anything.")
+        check(snapshot) { [weak self] decision in
+            guard let self, self.holdForFreshFile else { return }
+            switch decision {
+            case .show: self.endFreshnessHold("saved messages file is current")
+            // The download decides: onSnapshot ends the hold.
+            case .refresh:
+                self.debug("a newer messages file is on the CDN — downloading it before showing.")
+                self.requestMessagesRefresh("newer file at app open")
+            }
+        }
+    }
+
+    private func endFreshnessHold(_ why: String?) {
+        guard holdForFreshFile else { return }
+        holdForFreshFile = false
+        holdTimeout?.cancel(); holdTimeout = nil
+        if let why { debug(why) }
+        pump()
     }
 
     private func cancelTimers() {
@@ -385,6 +452,7 @@ final class IamDisplayEngine {
     private func pump() {
         guard showing == nil, !queue.isEmpty, let head = queue.peek() else { return }
         if paused && !head.message.isPreview { return }
+        if holdForFreshFile && !head.message.isPreview { return }
         // Nothing drains in the background (item 41); a preview waits for the foreground too.
         guard foreground else { return }
         if let last = lastDismissAt {
