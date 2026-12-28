@@ -434,15 +434,8 @@ actor IamCdnFetcher {
         return f.date(from: text).map { Int($0.timeIntervalSince1970 * 1000) }
     }
 
-    /// Lower case, valid hostnames only, deduped; order kept.
-    static func sanitize(_ domains: [String]) -> [String] {
-        var out: [String] = []
-        for d in domains {
-            let h = d.trimmingCharacters(in: .whitespaces).lowercased()
-            if SubscriptionConfigParser.isHostname(h) && !out.contains(h) { out.append(h) }
-        }
-        return out
-    }
+    /// Valid domains only (host, optionally with a path prefix; see `IamCdnDomain`), deduped, order kept.
+    static func sanitize(_ domains: [String]) -> [String] { IamCdnDomain.sanitize(domains) }
 }
 
 // MARK: - Start-time check (M19, M20)

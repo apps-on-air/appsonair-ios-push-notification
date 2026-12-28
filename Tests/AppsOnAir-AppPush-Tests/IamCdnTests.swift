@@ -146,23 +146,53 @@ final class IamControllerTests: XCTestCase {
         for _ in 0..<200 where !predicate() { try? await Task.sleep(nanoseconds: 10_000_000) }
     }
 
-    func testFirstLaunchPrefetchFromDefaultDomainWithLanguageFallback() async {
-        // items 15, 17
+    func testFirstLaunchFetchesNothingUntilTheBackendSendsCdnDomains() async {
+        // No built-in CDN: the first fetch waits for cdnDomains; the language chain still applies (item 17).
         let t = FakeCdnTransport()
         let seg = Data(#"{"v":1,"segments":[]}"#.utf8)
         let msgs = Data(#"{"v":1,"messages":[]}"#.utf8)
-        let host = "blob.appsonair.com"
+        let host = "cdn1.test"
         t.on("HEAD", host + "/app/segment/segments.json", IamCdnResponse(code: 200, headers: [:], body: nil))
         t.on("GET", host + "/app/segment/segments.json", IamCdnResponse(code: 200, headers: [:], body: seg))
         t.on("HEAD", host + "/app/inapp/pt-br.json", IamCdnResponse(code: 404, headers: [:], body: nil))
         t.on("HEAD", host + "/app/inapp/pt.json", IamCdnResponse(code: 200, headers: [:], body: nil))
         t.on("GET", host + "/app/inapp/pt.json", IamCdnResponse(code: 200, headers: [:], body: msgs))
         let c = start(t, dir: IamFixtures.tempDir())
+        try? await Task.sleep(nanoseconds: 50_000_000)
+        XCTAssertTrue(t.calls.isEmpty, "nothing fetched before the config")
+        XCTAssertNil(c.snapshot.segments)
+
+        c.applyConfig(["isInAppMessagingEnabled": .bool(true), "cdnDomains": .array([.string(host)])], source: "test")
         await waitIdle { c.snapshot.messages != nil && c.snapshot.segments != nil }
-        XCTAssertFalse(c.snapshot.config.isIAMEnabled, "nothing shows until the config arrives")
-        XCTAssertNotNil(c.snapshot.segments)
-        XCTAssertTrue(t.calls.contains("HEAD blob.appsonair.com/app/inapp/pt-br.json"))
+        XCTAssertTrue(t.calls.allSatisfy { $0.contains(host) })
+        XCTAssertTrue(t.calls.contains("HEAD cdn1.test/app/inapp/pt-br.json"))
         XCTAssertEqual(c.snapshot.messagesLanguage, "pt")
+    }
+
+    func testEnabledConfigWithNoUsableDomainFetchesNothing() async {
+        let t = FakeCdnTransport()
+        let c = start(t, dir: IamFixtures.tempDir())
+        c.applyConfig(["isInAppMessagingEnabled": .bool(true),
+                       "cdnDomains": .array([.string("https://cdn1.test"), .string("")])], source: "test")
+        try? await Task.sleep(nanoseconds: 50_000_000)
+        XCTAssertTrue(c.snapshot.config.isIAMEnabled)
+        XCTAssertTrue(t.calls.isEmpty)
+    }
+
+    func testDomainWithAPathPrefixFetchesTheFilesUnderThatPath() async {
+        let t = FakeCdnTransport()
+        let seg = Data(#"{"v":1,"segments":[]}"#.utf8)
+        let msgs = Data(#"{"v":1,"messages":[]}"#.utf8)
+        t.on("HEAD", "cdn1.test/app-details/app/segment/segments.json", IamCdnResponse(code: 200, headers: [:], body: nil))
+        t.on("GET", "cdn1.test/app-details/app/segment/segments.json", IamCdnResponse(code: 200, headers: [:], body: seg))
+        t.on("HEAD", "cdn1.test/app-details/app/inapp/en.json", IamCdnResponse(code: 200, headers: [:], body: nil))
+        t.on("GET", "cdn1.test/app-details/app/inapp/en.json", IamCdnResponse(code: 200, headers: [:], body: msgs))
+        let c = start(t, dir: IamFixtures.tempDir(), language: "en")
+        c.applyConfig(["isInAppMessagingEnabled": .bool(true), "cdnDomains": .array([.string("cdn1.test/app-details/")])], source: "test")
+        XCTAssertEqual(c.snapshot.config.cdnDomains, ["cdn1.test/app-details"])
+        await waitIdle { c.snapshot.messages != nil && c.snapshot.segments != nil }
+        XCTAssertFalse(t.calls.isEmpty)
+        XCTAssertTrue(t.calls.allSatisfy { $0.contains("cdn1.test/app-details/app/") }, "\(t.calls)")
     }
 
     func testNoFetchWithoutConsent() async {

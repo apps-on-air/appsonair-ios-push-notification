@@ -9,8 +9,8 @@ import UIKit
 /// - Config from both the subscription and the session-start responses (items 11, 12); a body
 ///   without `isInAppMessagingEnabled` is ignored, invalid fields keep their last value.
 /// - Saved config and files are tied to the app id (item 14).
-/// - First launch (no config ever received): both files are prefetched from
-///   `blob.appsonair.com` (item 15); nothing shows until the config turns IAM on.
+/// - First launch: nothing is fetched until the registration or session response brings
+///   `cdnDomains` and turns IAM on. The SDK has no built-in CDN.
 /// - Refresh (item 20): on every config with IAM on, on a language change, and on foreground
 ///   after 15 min (never the launch foreground). One refresh per kind at a time plus one queued
 ///   rerun. A refresh that failed everywhere retries after 5, 15 and 45 s, at most 3 per session.
@@ -19,7 +19,6 @@ final class IamController {
 
     static let shared = IamController()
 
-    static let defaultCdnDomain = "blob.appsonair.com"
     static let foregroundMinIntervalMs = 15 * 60 * 1000
     static let retryDelaysMs = [5_000, 15_000, 45_000]
 
@@ -80,7 +79,6 @@ final class IamController {
         snapshot = IamSnapshot(config: saved ?? IamSubscriptionConfig())
         AppPushService.log("IAM: started. enabled=\(snapshot.config.isIAMEnabled) cdnDomains=\(snapshot.config.cdnDomains)", level: .debug)
         onSnapshot?(snapshot)
-        if isFirstLaunch(snapshot.config) { refresh(Kind.allCases, "first launch prefetch") }
         // The saved files (up to 4 MB: read, sha256, parse, validate) load off the main thread
         // (item 80). A fetch that lands first wins: a saved copy never replaces it.
         let wanted = language()
@@ -197,15 +195,10 @@ final class IamController {
 
     // MARK: Refresh
 
-    private func isFirstLaunch(_ c: IamSubscriptionConfig) -> Bool { !c.isReceived && c.cdnDomains.isEmpty }
+    private func mayFetch() -> Bool { started && consent() && snapshot.config.isIAMEnabled }
 
-    private func mayFetch() -> Bool {
-        started && consent() && (snapshot.config.isIAMEnabled || isFirstLaunch(snapshot.config))
-    }
-
-    private func domains() -> [String] {
-        snapshot.config.cdnDomains.isEmpty ? [Self.defaultCdnDomain] : snapshot.config.cdnDomains
-    }
+    /// Only the domains the backend sent: there is no built-in CDN, so nothing is fetched until it sends one.
+    private func domains() -> [String] { snapshot.config.cdnDomains }
 
     private func refresh(_ kinds: [Kind], _ reason: String) {
         guard let fetcher else { return }
@@ -214,13 +207,17 @@ final class IamController {
                 AppPushService.log("IAM: \(kind) refresh skipped (\(reason)) — IAM off or no consent.", level: .debug)
                 continue
             }
+            let domains = domains()
+            if domains.isEmpty {
+                AppPushService.log("IAM: \(kind) refresh skipped (\(reason)) — the backend has sent no CDN domain yet.", level: .debug)
+                continue
+            }
             if running.contains(kind) {
                 rerun.insert(kind)
                 continue
             }
             running.insert(kind)
             let store = fileStore
-            let domains = domains()
             let language = language()
             AppPushService.log("IAM: refreshing \(kind) (\(reason)).", level: .debug)
             Task { [weak self] in

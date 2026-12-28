@@ -49,7 +49,7 @@ struct IamSubscriptionConfig: Sendable, Equatable {
     /// False: show nothing, including saved messages (M23). Fails closed when never received.
     var isIAMEnabled = false
     var isPushEnabled = true
-    /// CDN hosts in the backend's priority order, bare hostnames (M26).
+    /// CDN domains in the backend's priority order: a bare host, optionally with a path prefix (M26, `IamCdnDomain`).
     var cdnDomains: [String] = []
     /// Sessions so far, excluding the current one (D9).
     var sessionCount = 0
@@ -99,15 +99,6 @@ enum SubscriptionConfigParser {
     static let maxCdnDomains = 10
     static let maxSpecificPeopleIds = 1000
 
-    // RFC 1123 hostname with at least one dot. No scheme, port, path, userinfo or IP literal.
-    private static let hostname = try! NSRegularExpression(
-        pattern: "^(?=.{1,253}$)(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\\.)+[a-z](?:[a-z0-9-]{0,61}[a-z0-9])?$"
-    )
-
-    static func isHostname(_ s: String) -> Bool {
-        hostname.firstMatch(in: s, range: NSRange(s.startIndex..., in: s)) != nil
-    }
-
     /// Without the flag the backend could not build the config (§8.3): keep the saved one.
     static func hasConfig(_ body: [String: IamJSON]) -> Bool { body[IamSubscriptionConfig.keyIamEnabled] != nil }
 
@@ -144,7 +135,7 @@ enum SubscriptionConfigParser {
         return Result(config: config, warnings: warnings)
     }
 
-    /// Valid hosts in order, lower case, deduped, at most 10; nil (keep previous) when missing,
+    /// Valid domains (host, or host/path, see `IamCdnDomain`) in order, deduped, at most 10; nil (keep previous) when missing,
     /// not an array, or none valid.
     private static func parseDomains(_ body: [String: IamJSON], _ warnings: inout [String]) -> [String]? {
         let key = IamSubscriptionConfig.keyCdnDomains
@@ -152,8 +143,8 @@ enum SubscriptionConfigParser {
         guard let arr = raw.array else { warnings.append("\(key) is not an array"); return nil }
         var out: [String] = []
         for (i, item) in arr.enumerated() {
-            guard let host = item.string?.trimmingCharacters(in: .whitespaces).lowercased(), isHostname(host) else {
-                warnings.append("\(key)[\(i)] is not a valid host (\(item.jsonString)) — skipped")
+            guard let host = IamCdnDomain.normalize(item.string) else {
+                warnings.append("\(key)[\(i)] is not a valid host or host/path (\(item.jsonString)) — skipped")
                 continue
             }
             if out.contains(host) { continue }
@@ -198,7 +189,7 @@ enum SubscriptionConfigParser {
         var c = IamSubscriptionConfig()
         c.isIAMEnabled = enabled
         c.isPushEnabled = push
-        c.cdnDomains = domains.compactMap { $0.string }.filter(isHostname)
+        c.cdnDomains = IamCdnDomain.sanitize(domains.compactMap { $0.string })
         c.sessionCount = count
         c.sessionTotalTimeSec = total
         c.isTestDevice = test

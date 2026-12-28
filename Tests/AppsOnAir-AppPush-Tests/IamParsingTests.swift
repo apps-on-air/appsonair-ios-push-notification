@@ -144,6 +144,29 @@ final class IamConfigParserTests: XCTestCase {
         XCTAssertFalse(r.config.cdnDomains.contains("bad host"))
     }
 
+    func testDomainsMayCarryAPathPrefixWhosePathCaseIsKept() {
+        let r = SubscriptionConfigParser.parse(
+            body(#"{"isInAppMessagingEnabled":true,"cdnDomains":["AppsOnAir-Local.b-cdn.net/App-Details/","cdn.test/a/../b","cdn.test/a?x=1"]}"#),
+            previous: IamSubscriptionConfig(), nowMs: 1)
+        XCTAssertEqual(r.config.cdnDomains, ["appsonair-local.b-cdn.net/App-Details"])
+        XCTAssertEqual(r.warnings.filter { $0.hasPrefix("cdnDomains[") }.count, 2)
+    }
+
+    func testCdnDomainNormalize() {
+        XCTAssertEqual(IamCdnDomain.normalize(" CDN.AppsOnAir.com "), "cdn.appsonair.com")
+        XCTAssertEqual(IamCdnDomain.normalize("appsonair-local.b-cdn.net/app-details/"), "appsonair-local.b-cdn.net/app-details")
+        XCTAssertEqual(IamCdnDomain.normalize("CDN.appsonair.com/A/b_c/d.e~f"), "cdn.appsonair.com/A/b_c/d.e~f")
+        let bad: [String?] = [
+            nil, "", "/", "https://cdn.appsonair.com", "cdn.appsonair.com:8443", "localhost", "10.0.0.1",
+            "cdn.appsonair.com/a/../b", "cdn.appsonair.com/./a", "cdn.appsonair.com//a", "cdn.appsonair.com/a?x=1",
+            "cdn.appsonair.com/a#f", "cdn.appsonair.com/a%2fb", "cdn.appsonair.com/a b", "user@cdn.appsonair.com",
+            "cdn.appsonair.com/" + Array(repeating: "s", count: 9).joined(separator: "/"),
+        ]
+        for b in bad { XCTAssertNil(IamCdnDomain.normalize(b), "should reject \(b ?? "nil")") }
+        XCTAssertEqual(IamCdnDomain.sanitize(["B.appsonair.com/x/", "bad", "a.appsonair.com", "b.appsonair.com/x"]),
+                       ["b.appsonair.com/x", "a.appsonair.com"])
+    }
+
     func testConfigStoreIsTiedToAppId() {
         // item 14
         let dir = IamFixtures.tempDir()
