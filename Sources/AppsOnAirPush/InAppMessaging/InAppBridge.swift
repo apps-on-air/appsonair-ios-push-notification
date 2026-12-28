@@ -245,6 +245,17 @@ enum IamBridgeScript {
     h.setAttribute('data-aoa-theme', theme);
     h.style.colorScheme = theme;
   }
+  // The safe area as CSS variables on <html>, kept current, so a page can pad without a script:
+  // right: calc(var(--aoa-safe-right) + 8px). In px; 0 outside full screen.
+  function applySafeArea(sa) {
+    var h = document.documentElement;
+    if (!h || !sa || typeof sa !== 'object') return;
+    var sides = ['top', 'right', 'bottom', 'left'];
+    for (var i = 0; i < sides.length; i++) {
+      var v = sa[sides[i]];
+      h.style.setProperty('--aoa-safe-' + sides[i], (typeof v === 'number' && v > 0 ? v : 0) + 'px');
+    }
+  }
   function pauseMedia() {
     try {
       var media = document.querySelectorAll('video,audio');
@@ -291,6 +302,7 @@ enum IamBridgeScript {
       if (!m || m.v !== 1 || typeof m.type !== 'string') return;
       var payload = m.payload || {};
       if (m.type === 'theme') applyTheme(payload.theme);
+      if (m.type === 'insets') applySafeArea(payload.safe_area);
       if (m.type === 'go_to_page' && str(payload.page_id)) currentPage = payload.page_id;
       if (m.type === 'visibility' && payload.visible === false) pauseMedia();
       emit(m.type, payload);
@@ -301,6 +313,7 @@ enum IamBridgeScript {
   Object.defineProperty(window, 'AppsOnAirIam', { value: api, writable: false, configurable: false, enumerable: true });
 
   applyTheme(INIT.theme);
+  applySafeArea(INIT.safe_area);
 
   function labelOf(target) {
     var el = target && target.closest ? target.closest('[data-aoa-action],[data-onesignal-unique-label]') : null;

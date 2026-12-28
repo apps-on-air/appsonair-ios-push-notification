@@ -29,11 +29,12 @@ final class IamWebKitTests: XCTestCase {
     </script></body></html>
     """
 
-    private func load(_ html: String, listener: Listener, into web: IamWebView = IamWebView()) -> (IamWebView, IamRenderSession) {
+    private func load(_ html: String, listener: Listener, into web: IamWebView = IamWebView(),
+                      env: IamRenderEnvironment = IamRenderEnvironment(viewportWidth: 320, viewportHeight: 600)) -> (IamWebView, IamRenderSession) {
         web.view.frame = CGRect(x: 0, y: 0, width: 320, height: 600)
         // A cold WebKit start in the simulator can take longer than the 5 s production limit.
         let session = IamRenderSession(listener: listener, timeoutMs: 30_000)
-        let initPayload = IamBridgeProtocol.initPayload(IamRenderEnvironment(viewportWidth: 320, viewportHeight: 600), language: "en",
+        let initPayload = IamBridgeProtocol.initPayload(env, language: "en",
                                                         isPreview: false, position: "MODAL", sdkVersion: "test")
         web.load(IamHtmlDocument.prepare(html, bootstrap: IamBridgeScript.build(initPayload: initPayload), theme: "light"), session: session)
         return (web, session)
@@ -163,6 +164,33 @@ final class IamWebKitTests: XCTestCase {
         let (web, _) = load(html, listener: listener)
         waitFor(listener) { $0.contains { $0.hasPrefix("rendered:") } }
         XCTAssertEqual(listener.log.first, "rendered:320:-", "not the 980 px desktop layout")
+        web.destroy()
+    }
+
+    /// The safe area reaches CSS as `--aoa-safe-*` from the first paint and follows `insets`, so a
+    /// page can keep its close button clear of a side status bar (iPhone Duo, landscape) without a script.
+    func testSafeAreaIsCssVariables() {
+        let listener = Listener()
+        let html = """
+        <!doctype html><html><head></head><body><script>
+          function safe() {
+            var c = getComputedStyle(document.documentElement);
+            return ['top', 'right', 'bottom', 'left'].map(function (k) { return c.getPropertyValue('--aoa-safe-' + k).trim(); }).join(',');
+          }
+          AppsOnAirIam.on('init', function () { AppsOnAirIam.rendered(); AppsOnAirIam.pageView('init=' + safe()); });
+          AppsOnAirIam.on('insets', function () { AppsOnAirIam.pageView('insets=' + safe()); });
+        </script></body></html>
+        """
+        var env = IamRenderEnvironment(viewportWidth: 320, viewportHeight: 600)
+        env.safeTop = 0; env.safeRight = 84; env.safeBottom = 34; env.safeLeft = 0
+        let (web, _) = load(html, listener: listener, env: env)
+        waitFor(listener) { $0.contains { $0.hasPrefix("page:init=") } }
+        XCTAssertTrue(listener.log.contains("page:init=0px,84px,34px,0px"), "\(listener.log)")
+
+        env.safeTop = 47; env.safeRight = 0
+        web.send(IamBridgeProtocol.insets(env))
+        waitFor(listener) { $0.contains { $0.hasPrefix("page:insets=") } }
+        XCTAssertTrue(listener.log.contains("page:insets=47px,0px,34px,0px"), "\(listener.log)")
         web.destroy()
     }
 }

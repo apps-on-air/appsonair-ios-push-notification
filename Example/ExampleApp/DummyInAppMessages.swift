@@ -128,13 +128,15 @@ enum DummyInAppMessages {
         )
     }
 
-    /// Covers the screen; pads itself by the safe area the SDK sends.
+    /// Covers the screen and pads itself by the safe area, on all four sides, with the
+    /// `--aoa-safe-*` CSS variables the SDK sets and keeps current: no script. On iPhone Duo's
+    /// outer screen and in landscape the status bar sits in the right inset, not the top.
     private static func fullScreen() -> String {
         message(
             "demo-full-screen", "FULL_SCREEN",
             page("""
-                <div id="root" class="full">
-                  <button class="x" id="x" data-aoa-action="close" aria-label="Close">×</button>
+                <div class="full">
+                  <button class="x" data-aoa-action="close" aria-label="Close">×</button>
                   <div class="hero">✨</div>
                   <h1>What's new in 2.0</h1>
                   <p>Dark mode, faster search and offline lists. Take a look at everything that changed.</p>
@@ -142,21 +144,14 @@ enum DummyInAppMessages {
                   <button class="btn" data-aoa-action="read">Read the release notes</button>
                   <button class="btn ghost" data-aoa-action="close">Not now</button>
                 </div>
-                <script>
-                  function pad(s) {
-                    var r = document.getElementById('root');
-                    r.style.paddingTop = (s.top + 24) + 'px';
-                    r.style.paddingBottom = (s.bottom + 20) + 'px';
-                    document.getElementById('x').style.top = (s.top + 8) + 'px';
-                  }
-                  pad(AppsOnAirIam.init.safe_area);
-                  AppsOnAirIam.on('insets', function (p) { pad(p.safe_area); });
-                </script>
                 """,
                 css: """
                     html, body { height:100%; }
-                    .full { position:relative; min-height:100%; display:flex; flex-direction:column; padding:24px; text-align:center;
+                    .full { position:relative; min-height:100%; display:flex; flex-direction:column; text-align:center;
+                            padding:calc(var(--aoa-safe-top) + 24px) calc(var(--aoa-safe-right) + 24px)
+                                    calc(var(--aoa-safe-bottom) + 20px) calc(var(--aoa-safe-left) + 24px);
                             background:linear-gradient(180deg, rgba(91,76,240,.18), transparent 60%), var(--bg); }
+                    .full .x { top:calc(var(--aoa-safe-top) + 8px); right:calc(var(--aoa-safe-right) + 8px); }
                     .hero { font-size:72px; margin:48px 0 12px; }
                     h1 { font-size:26px; }
                     .spacer { flex:1; }
