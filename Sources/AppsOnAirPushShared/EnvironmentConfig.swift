@@ -1,6 +1,33 @@
+import Foundation
+
 public struct EnvironmentConfig {
 // MARK: - Production Config:
-    public static let serverBaseURL = "https://push.appsonair.com/"
+    public static let productionBaseURL = "https://push.appsonair.com/"
+
+    /// Info.plist key that points a Debug build at another AppsOnAir server, such as
+    /// `https://push.dev.appsonair.com/`. Ignored in Release builds, which always use production.
+    public static let baseURLInfoKey = "AppsOnAirPushBaseURL"
+
+    /// The production server, unless a Debug build's Info.plist sets `AppsOnAirPushBaseURL` to
+    /// an https URL. Read once; always ends with "/".
+    public static let serverBaseURL: String = {
+        #if DEBUG
+        if let override = debugBaseURL(Bundle.main.object(forInfoDictionaryKey: baseURLInfoKey) as? String) {
+            print("[AppsOnAir] Debug build: using \(override) instead of \(productionBaseURL) (\(baseURLInfoKey) in Info.plist).")
+            return override
+        }
+        #endif
+        return productionBaseURL
+    }()
+
+    /// The override in canonical form (trailing "/"), or nil unless it is an https URL with a host
+    /// and no query or fragment.
+    static func debugBaseURL(_ raw: String?) -> String? {
+        guard let text = raw?.trimmingCharacters(in: .whitespacesAndNewlines), !text.isEmpty,
+              let url = URL(string: text), url.scheme?.lowercased() == "https",
+              let host = url.host, !host.isEmpty, url.query == nil, url.fragment == nil else { return nil }
+        return text.hasSuffix("/") ? text : text + "/"
+    }
 
 // MARK: - API Endpoints:
     public static let registerDevice = serverBaseURL + "v1/subscriptions"

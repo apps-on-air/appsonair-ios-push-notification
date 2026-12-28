@@ -5,6 +5,11 @@
     <!-- Replace with your App Group ID — must match main app Info.plist and entitlements -->
     <key>AppsOnAirAppGroup</key>
     <string>group.com.your-company.example-app.appsonair</string>
+    <!-- Debug builds only: the AppsOnAir server to use instead of production. Release builds
+         ignore it. Remove it (or leave it empty) to test against production. -->
+    <key>AppsOnAirPushBaseURL</key>
+    <string>https://push.dev.appsonair.com/</string>
+
     <key>NSExtension</key>
     <dict>
         <key>NSExtensionPointIdentifier</key>

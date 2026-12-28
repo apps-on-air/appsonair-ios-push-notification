@@ -6,6 +6,11 @@
     <key>AppsonairAppId</key>
     <string>YOUR_APP_ID</string>
 
+    <!-- Debug builds only: the AppsOnAir server to use instead of production. Release builds
+         ignore it. Remove it (or leave it empty) to test against production. -->
+    <key>AppsOnAirPushBaseURL</key>
+    <string>https://push.dev.appsonair.com/</string>
+
     <!-- Step 2: Replace with your App Group ID (must match Signing & Capabilities and NSE Info.plist) -->
     <key>AppsOnAirAppGroup</key>
     <string>group.com.your-company.example-app.appsonair</string>
