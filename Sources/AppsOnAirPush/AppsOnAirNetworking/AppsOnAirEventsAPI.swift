@@ -20,7 +20,8 @@ import AppsOnAir_AppPush_Shared
 //     X-Platform:    ios
 //     Content-Type:  application/json
 //   Body (exact backend contract — see curl sample):
-//     { subscription_id, notification_id, send_id }
+//     { subscription_id, device_id, notification_id, send_id, timestamp }
+//     device_id omitted when blank; timestamp is epoch seconds of when the event occurred.
 //
 //   POST <EnvironmentConfig.eventOpened>   (…/v1/events/opened)
 //   Sent once the user taps a notification's body (not an action button).
@@ -30,7 +31,8 @@ import AppsOnAir_AppPush_Shared
 //     X-Platform:    ios
 //     Content-Type:  application/json
 //   Body (exact backend contract — see curl sample):
-//     { subscription_id, device_id, notification_id, send_id }
+//     { subscription_id, device_id, notification_id, send_id, timestamp }
+//     device_id omitted when blank; timestamp is epoch seconds of when the event occurred.
 //
 //   POST <EnvironmentConfig.eventClicked>   (…/v1/events/clicked)
 //   Sent once the user taps a notification's action button.
@@ -40,7 +42,8 @@ import AppsOnAir_AppPush_Shared
 //     X-Platform:    ios
 //     Content-Type:  application/json
 //   Body (exact backend contract — see curl sample):
-//     { subscription_id, notification_id, send_id, action_id }
+//     { subscription_id, device_id, notification_id, send_id, action_id, timestamp }
+//     device_id omitted when blank; timestamp is epoch seconds of when the event occurred.
 
 @MainActor
 enum AppsOnAirEventsAPI {
@@ -55,6 +58,8 @@ enum AppsOnAirEventsAPI {
         notificationId: String,
         subscriptionId: String,
         sendId: String,
+        timestamp: TimeInterval,
+        deviceId: String,
         completion: @escaping @MainActor (Data?, URLResponse?, Error?) -> Void
     ) {
         guard let url = URL(string: EnvironmentConfig.eventDelivered) else {
@@ -63,11 +68,15 @@ enum AppsOnAirEventsAPI {
             return
         }
 
-        let body: [String: Any] = [
+        // timestamp: epoch seconds of when the event occurred, not when it was flushed.
+        // device_id omitted when blank (matches Android behaviour).
+        var body: [String: Any] = [
             "subscription_id": subscriptionId,
             "notification_id": notificationId,
-            "send_id":         sendId
+            "send_id":         sendId,
+            "timestamp":       Int(timestamp)
         ]
+        if !deviceId.isEmpty { body["device_id"] = deviceId }
         guard let httpBody = try? JSONSerialization.data(withJSONObject: body, options: [.sortedKeys]) else {
             AppPushService.log("EventsAPI: failed to serialize delivered event body", level: .error)
             completion(nil, nil, nil)
@@ -107,6 +116,7 @@ enum AppsOnAirEventsAPI {
         subscriptionId: String,
         deviceId: String,
         sendId: String,
+        timestamp: TimeInterval,
         completion: @escaping @MainActor (Data?, URLResponse?, Error?) -> Void
     ) {
         guard let url = URL(string: EnvironmentConfig.eventOpened) else {
@@ -115,12 +125,15 @@ enum AppsOnAirEventsAPI {
             return
         }
 
-        let body: [String: Any] = [
+        // timestamp: epoch seconds of when the event occurred, not when it was flushed.
+        // device_id omitted when blank (matches Android behaviour).
+        var body: [String: Any] = [
             "subscription_id": subscriptionId,
-            "device_id":       deviceId,
             "notification_id": notificationId,
-            "send_id":         sendId
+            "send_id":         sendId,
+            "timestamp":       Int(timestamp)
         ]
+        if !deviceId.isEmpty { body["device_id"] = deviceId }
         guard let httpBody = try? JSONSerialization.data(withJSONObject: body, options: [.sortedKeys]) else {
             AppPushService.log("EventsAPI: failed to serialize opened event body", level: .error)
             completion(nil, nil, nil)
@@ -158,8 +171,10 @@ enum AppsOnAirEventsAPI {
     static func sendClickedEvent(
         notificationId: String,
         subscriptionId: String,
+        deviceId: String,
         actionId: String,
         sendId: String,
+        timestamp: TimeInterval,
         completion: @escaping @MainActor (Data?, URLResponse?, Error?) -> Void
     ) {
         guard let url = URL(string: EnvironmentConfig.eventClicked) else {
@@ -168,12 +183,16 @@ enum AppsOnAirEventsAPI {
             return
         }
 
-        let body: [String: Any] = [
+        // timestamp: epoch seconds of when the event occurred, not when it was flushed.
+        // device_id omitted when blank (matches Android behaviour).
+        var body: [String: Any] = [
             "subscription_id": subscriptionId,
             "notification_id": notificationId,
             "send_id":         sendId,
-            "action_id":       actionId
+            "action_id":       actionId,
+            "timestamp":       Int(timestamp)
         ]
+        if !deviceId.isEmpty { body["device_id"] = deviceId }
         guard let httpBody = try? JSONSerialization.data(withJSONObject: body, options: [.sortedKeys]) else {
             AppPushService.log("EventsAPI: failed to serialize clicked event body", level: .error)
             completion(nil, nil, nil)

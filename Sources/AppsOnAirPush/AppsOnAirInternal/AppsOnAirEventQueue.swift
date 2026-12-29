@@ -212,7 +212,8 @@ final class AppsOnAirEventQueue {
                 notificationId: notificationId,
                 subscriptionId: subscriptionId,
                 deviceId: event.deviceId,
-                sendId: event.sendId ?? ""
+                sendId: event.sendId ?? "",
+                timestamp: event.timestamp
             ) { data, response, error in
                 if let error {
                     AppPushService.log(
@@ -260,8 +261,10 @@ final class AppsOnAirEventQueue {
             AppsOnAirEventsAPI.sendClickedEvent(
                 notificationId: notificationId,
                 subscriptionId: subscriptionId,
+                deviceId: event.deviceId,
                 actionId: actionId,
-                sendId: event.sendId ?? ""
+                sendId: event.sendId ?? "",
+                timestamp: event.timestamp
             ) { data, response, error in
                 if let error {
                     AppPushService.log(
@@ -313,7 +316,9 @@ final class AppsOnAirEventQueue {
             AppsOnAirEventsAPI.sendDeliveredEvent(
                 notificationId: notificationId,
                 subscriptionId: subscriptionId,
-                sendId: event.sendId ?? ""
+                sendId: event.sendId ?? "",
+                timestamp: event.timestamp,
+                deviceId: event.deviceId
             ) { data, response, error in
                 if let error {
                     AppPushService.log(
