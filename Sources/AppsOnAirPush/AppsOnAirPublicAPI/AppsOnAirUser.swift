@@ -117,18 +117,6 @@ extension AppPushService {
             AppPushService.syncTagRemovalIfReady(keys: keys, reason: .tagsRemoved)
         }
 
-        /// The tags currently known for this user, as a `[key: value]` map.
-        ///
-        /// Synchronous — it reads the local cache.
-        /// The SDK keeps that cache in step with the backend on its own:
-        /// `GET /v1/subscriptions/<id>/tags` runs after `initialize()`, right
-        /// after the device first registers, and on `login()`, and every
-        /// `addTag` / `removeTag` writes through to the backend. Use `getTags(_:)`
-        /// when you need to force a fetch and read the result.
-        public static func getTags() -> [String: String] {
-            AppPushService.shared.tags
-        }
-
         /// Force a backend fetch of this user's tags and hand back the parsed
         /// `[key: value]` map on the main actor.
         ///
@@ -199,27 +187,6 @@ extension AppPushService {
             AppPushService.syncAliasRemovalIfReady(labels: labels, reason: .aliasRemoved)
         }
 
-        /// The aliases currently known for this user, as a `[label: id]` map.
-        ///
-        /// Synchronous — reads the local cache. The SDK keeps the cache in step
-        /// with the backend: `GET /v1/subscriptions/<id>/alias` runs after
-        /// `initialize()`, right after the device first registers, and on `login()`.
-        /// Use `getAliases(_:)` when you need to force a fetch and read the result.
-        public static func getAliases() -> [String: String] {
-            AppPushService.shared.aliases
-        }
-
-        /// Force a backend fetch of this user's aliases and hand back the parsed
-        /// `[label: id]` map on the main actor.
-        ///
-        /// Calls `GET /v1/subscriptions/<id>/alias` (gated on connectivity) and
-        /// refreshes the local cache from the response. `completion` receives the
-        /// backend aliases on success, or the local cache when the request could not
-        /// be sent, errored, or returned an unusable body.
-        public static func getAliases(_ completion: @escaping @MainActor ([String: String]) -> Void) {
-            AppPushService.refreshAliasesIfReady(reason: .aliasesFetched, completion: completion)
-        }
-
         // MARK: - Email
 
         /// Associate an email address with this user for multi-channel messaging.
@@ -231,12 +198,6 @@ extension AppPushService {
             AppPushService.log("Email set: \(address)", level: .debug)
             // PATCH /v1/subscriptions/<id> { "email": <address> }, gated on connectivity.
             AppPushService.syncEmailIfReady(email: address, reason: .emailUpdated)
-        }
-
-        /// The email address currently associated with this user, or nil if none.
-        /// Synchronous — reads the local cache.
-        public static func getEmails() -> [String] {
-            AppPushService.shared.emails
         }
 
         /// Remove an email address association.

@@ -80,12 +80,6 @@ public final class AOAPushUser: NSObject {
         AppPushService.User.removeTags(keys)
     }
 
-    /// Returns a copy of all locally cached tags (synchronous).
-    @objc @MainActor
-    public static func getTags() -> [String: String] {
-        AppPushService.User.getTags()
-    }
-
     /// Fetch tags from the backend and deliver the refreshed result to `completion`
     /// on the main thread. Use this when you need the server-authoritative tag set.
     @objc
@@ -135,23 +129,6 @@ public final class AOAPushUser: NSObject {
     @objc @MainActor
     public static func removeAliases(_ labels: [String]) {
         AppPushService.User.removeAliases(labels)
-    }
-
-    /// Returns a copy of all locally cached aliases (synchronous).
-    @objc @MainActor
-    public static func getAliases() -> [String: String] {
-        AppPushService.User.getAliases()
-    }
-
-    /// Fetch aliases from the backend and deliver the refreshed result to `completion`
-    /// on the main thread. Use this when you need the server-authoritative alias set.
-    @objc
-    public static func fetchAliasesFromBackend(completion: @escaping @Sendable ([String: String]) -> Void) {
-        Task { @MainActor in
-            AppPushService.User.getAliases { @MainActor aliases in
-                completion(aliases)
-            }
-        }
     }
 
     // MARK: - Email
