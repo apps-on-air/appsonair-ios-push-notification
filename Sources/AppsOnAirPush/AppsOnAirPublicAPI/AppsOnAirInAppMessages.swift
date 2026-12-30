@@ -84,15 +84,15 @@ public protocol InAppLifecycleListener: AnyObject {
     /// from showing: it is then skipped for the rest of the session.
     func iamWillDisplay(event: InAppWillDisplayEvent)
     func iamDidDisplay(event: InAppDisplayEvent)
-    func iamWillDismiss(event: InAppDismissEvent)
-    func iamDidDismiss(event: InAppDismissEvent)
+    func iamWillDismiss(event: InAppWillDismissEvent)
+    func iamDidDismiss(event: InAppDidDismissEvent)
 }
 
 public extension InAppLifecycleListener {
     func iamWillDisplay(event: InAppWillDisplayEvent) {}
     func iamDidDisplay(event: InAppDisplayEvent) {}
-    func iamWillDismiss(event: InAppDismissEvent) {}
-    func iamDidDismiss(event: InAppDismissEvent) {}
+    func iamWillDismiss(event: InAppWillDismissEvent) {}
+    func iamDidDismiss(event: InAppDidDismissEvent) {}
 }
 
 /// Taps on in-app message actions. Main thread. Errors go to `PushListener.onError`.

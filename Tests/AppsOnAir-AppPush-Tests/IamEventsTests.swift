@@ -143,8 +143,8 @@ final class IamPublicEventsTests: XCTestCase {
         var prevent = false
         func iamWillDisplay(event: InAppWillDisplayEvent) { log.append("will"); if prevent { event.preventDefault() } }
         func iamDidDisplay(event: InAppDisplayEvent) { log.append("did") }
-        func iamWillDismiss(event: InAppDismissEvent) { log.append("willDismiss:\(event.reason.rawValue)") }
-        func iamDidDismiss(event: InAppDismissEvent) { log.append("didDismiss:\(event.reason.rawValue)") }
+        func iamWillDismiss(event: InAppWillDismissEvent) { log.append("willDismiss:\(event.reason.rawValue)") }
+        func iamDidDismiss(event: InAppDidDismissEvent) { log.append("didDismiss:\(event.reason.rawValue)") }
     }
     final class Clicks: InAppClickListener {
         var events: [InAppClickEvent] = []

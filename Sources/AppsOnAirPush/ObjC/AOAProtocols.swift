@@ -70,8 +70,8 @@ public protocol AOAInAppLifecycleListener: AnyObject {
     /// Call `event.preventDefault()` to keep the message from showing.
     @objc optional func iamWillDisplay(event: AOAInAppWillDisplayEvent)
     @objc optional func iamDidDisplay(event: AOAInAppDisplayEvent)
-    @objc optional func iamWillDismiss(event: AOAInAppDismissEvent)
-    @objc optional func iamDidDismiss(event: AOAInAppDismissEvent)
+    @objc optional func iamWillDismiss(event: AOAInAppWillDismissEvent)
+    @objc optional func iamDidDismiss(event: AOAInAppDidDismissEvent)
 }
 
 // MARK: - AOAInAppClickListener

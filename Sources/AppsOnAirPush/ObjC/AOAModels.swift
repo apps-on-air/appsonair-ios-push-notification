@@ -210,15 +210,29 @@ public final class AOAInAppWillDisplayEvent: NSObject {
     }
 }
 
-// MARK: - AOAInAppDismissEvent
+// MARK: - AOAInAppWillDismissEvent
 
-/// ObjC-compatible wrapper for InAppDismissEvent.
-@objc(AOAInAppDismissEvent)
-public final class AOAInAppDismissEvent: NSObject {
+/// ObjC-compatible wrapper for InAppWillDismissEvent.
+@objc(AOAInAppWillDismissEvent)
+public final class AOAInAppWillDismissEvent: NSObject {
     @objc public let messageId: String
     @objc public let reason: AOAInAppDismissReason
 
-    internal init(_ swift: InAppDismissEvent) {
+    internal init(_ swift: InAppWillDismissEvent) {
+        self.messageId = swift.messageId
+        self.reason    = swift.reason.aoaValue
+    }
+}
+
+// MARK: - AOAInAppDidDismissEvent
+
+/// ObjC-compatible wrapper for InAppDidDismissEvent.
+@objc(AOAInAppDidDismissEvent)
+public final class AOAInAppDidDismissEvent: NSObject {
+    @objc public let messageId: String
+    @objc public let reason: AOAInAppDismissReason
+
+    internal init(_ swift: InAppDidDismissEvent) {
         self.messageId = swift.messageId
         self.reason    = swift.reason.aoaValue
     }
@@ -267,9 +281,16 @@ public final class AOAInAppClickResult: NSObject {
 public final class AOAInAppClickEvent: NSObject {
     @objc public let messageId: String
     @objc public let result: AOAInAppClickResult
-    @objc public var actionId: String { result.actionId }
-    @objc public var actionType: String { result.actionType }
-    @objc public var url: String? { result.url }
+    @objc public var actionId: String    { result.actionId }
+    @objc public var actionType: String  { result.actionType }
+    @objc public var url: String?        { result.url }
+    /// "BROWSER" | "IN_APP" for OPEN_URL, else nil.
+    @objc public var urlTarget: String?  { result.urlTarget }
+    @objc public var pageId: String?     { result.pageId }
+    @objc public var customName: String? { result.customName }
+    /// Values are NSString, NSNumber (integers, doubles and booleans).
+    @objc public var customData: [String: Any] { result.customData }
+    @objc public var closingMessage: Bool { result.closingMessage }
 
     internal init(_ swift: InAppClickEvent) {
         messageId = swift.messageId

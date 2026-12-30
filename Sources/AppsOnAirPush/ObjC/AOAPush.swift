@@ -78,7 +78,8 @@ public final class AOAPush: NSObject {
 
     // MARK: - Test Device
 
-    /// Mark / unmark this device as a test device.
+    /// - Warning: Deprecated. Setting this has no effect. Register the device from the AppsOnAir console instead.
+    @available(*, deprecated, message: "No longer sent to AppsOnAir. Setting it has no effect. Register the device as a test device from the AppsOnAir console instead.")
     @objc @MainActor
     public static var isTestDevice: Bool {
         get { AppPushService.isTestDevice }

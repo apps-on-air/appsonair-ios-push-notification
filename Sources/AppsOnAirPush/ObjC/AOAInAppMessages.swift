@@ -122,8 +122,8 @@ private final class AOAInAppLifecycleAdapter: InAppLifecycleListener {
 
     func iamWillDisplay(event: InAppWillDisplayEvent) { target.iamWillDisplay?(event: AOAInAppWillDisplayEvent(event)) }
     func iamDidDisplay(event: InAppDisplayEvent) { target.iamDidDisplay?(event: AOAInAppDisplayEvent(event)) }
-    func iamWillDismiss(event: InAppDismissEvent) { target.iamWillDismiss?(event: AOAInAppDismissEvent(event)) }
-    func iamDidDismiss(event: InAppDismissEvent) { target.iamDidDismiss?(event: AOAInAppDismissEvent(event)) }
+    func iamWillDismiss(event: InAppWillDismissEvent) { target.iamWillDismiss?(event: AOAInAppWillDismissEvent(event)) }
+    func iamDidDismiss(event: InAppDidDismissEvent) { target.iamDidDismiss?(event: AOAInAppDidDismissEvent(event)) }
 }
 
 @MainActor

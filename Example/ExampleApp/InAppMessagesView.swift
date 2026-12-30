@@ -143,8 +143,8 @@ private final class InAppMessagesModel: ObservableObject {
 
         func iamWillDisplay(event: InAppWillDisplayEvent) { log.log("willDisplay \(event.messageId)") }
         func iamDidDisplay(event: InAppDisplayEvent) { log.log("didDisplay \(event.messageId)") }
-        func iamWillDismiss(event: InAppDismissEvent) { log.log("willDismiss \(event.messageId) reason=\(event.reason.rawValue)") }
-        func iamDidDismiss(event: InAppDismissEvent) { log.log("didDismiss \(event.messageId) reason=\(event.reason.rawValue)") }
+        func iamWillDismiss(event: InAppWillDismissEvent) { log.log("willDismiss \(event.messageId) reason=\(event.reason.rawValue)") }
+        func iamDidDismiss(event: InAppDidDismissEvent) { log.log("didDismiss \(event.messageId) reason=\(event.reason.rawValue)") }
 
         func iamDidClick(event: InAppClickEvent) {
             let r = event.result

@@ -99,7 +99,14 @@ public final class InAppWillDisplayEvent: @unchecked Sendable {
     public func preventDefault() { isPreventDefault = true }
 }
 
-public struct InAppDismissEvent: Sendable {
+/// Sent when a message's dismiss animation is starting. Reason tells you why.
+public struct InAppWillDismissEvent: Sendable {
+    public let messageId: String
+    public let reason: InAppDismissReason
+}
+
+/// Sent when a message is fully gone from screen. Reason tells you why.
+public struct InAppDidDismissEvent: Sendable {
     public let messageId: String
     public let reason: InAppDismissReason
 }
@@ -108,10 +115,14 @@ public struct InAppClickEvent: Sendable {
     public let messageId: String
     public let result: InAppClickResult
 
-    public var actionId: String { result.actionId }
-    public var actionType: InAppActionType { result.actionType }
-    public var url: String? { result.url }
+    public var actionId: String                     { result.actionId }
+    public var actionType: InAppActionType          { result.actionType }
+    public var url: String?                         { result.url }
+    public var urlTarget: InAppUrlTarget?           { result.urlTarget }
+    public var pageId: String?                      { result.pageId }
+    public var customName: String?                  { result.customName }
     public var customData: [String: InAppRuleValue] { result.customData }
+    public var closingMessage: Bool                 { result.closingMessage }
 }
 
 // MARK: - Internal model

@@ -284,7 +284,7 @@ enum AppsOnAirDeviceInfo {
             "first_install_time": s.firstInstallTime,
             "is_opted_out":      AppPushService.shared.isOptedOut,
             "is_rooted":         isJailbroken,
-            "is_test_device":    AppPushService.isTestDevice,
+            "is_test_device":    UserDefaults.standard.bool(forKey: "com.appsonair.push.isTestDevice"),
             "apns_environment":  AppPushService.apnsEnvironment.rawValue
         ]
 

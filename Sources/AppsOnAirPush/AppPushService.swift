@@ -347,14 +347,15 @@ public final class AppPushService: NSObject {
         IamRuntime.shared.onSubscriptionIdChanged()
     }
 
-    /// Mark this device as a test device for targeting purposes.
-    /// Test devices can receive test pushes sent from the console without affecting real users.
-    /// Scope §3.1: test-device flag is part of the Subscription entity.
+    /// - Warning: Deprecated. The test-device flag is set by the AppsOnAir backend when you
+    ///   register a device in the console. Setting this property locally has no effect —
+    ///   it is no longer sent to AppsOnAir. This property will be removed in a future release.
+    @available(*, deprecated, message: "No longer sent to AppsOnAir. Setting it has no effect. Register the device as a test device from the AppsOnAir console instead.")
     public static var isTestDevice: Bool {
         get { UserDefaults.standard.bool(forKey: "com.appsonair.push.isTestDevice") }
         set {
             UserDefaults.standard.set(newValue, forKey: "com.appsonair.push.isTestDevice")
-            log("isTestDevice set to \(newValue).", level: .debug)
+            log("isTestDevice is deprecated and no longer sent. Setting it has no effect.", level: .warn)
         }
     }
 

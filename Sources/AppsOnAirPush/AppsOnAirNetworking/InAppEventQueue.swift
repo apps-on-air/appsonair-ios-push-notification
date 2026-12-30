@@ -370,13 +370,13 @@ final class IamPublicEvents: IamPresenterListener {
 
     func onWillDismiss(_ message: IamMessage, reason: InAppDismissReason) {
         guard visible.contains(message.id) else { return }
-        let event = InAppDismissEvent(messageId: message.id, reason: reason)
+        let event = InAppWillDismissEvent(messageId: message.id, reason: reason)
         lifecycle().forEach { $0.iamWillDismiss(event: event) }
     }
 
     func onDismissed(_ message: IamMessage, reason: InAppDismissReason, wasDisplayed: Bool) {
         guard visible.remove(message.id) != nil else { return }
-        let event = InAppDismissEvent(messageId: message.id, reason: reason)
+        let event = InAppDidDismissEvent(messageId: message.id, reason: reason)
         lifecycle().forEach { $0.iamDidDismiss(event: event) }
         // A tap that closed it is already reported as the click (item 3).
         if wasDisplayed && reason != .action {
