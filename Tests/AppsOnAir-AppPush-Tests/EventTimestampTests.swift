@@ -163,8 +163,26 @@ private final class EventBodyCapture: URLProtocol {
     override func startLoading() {
         let path = request.url?.lastPathComponent ?? ""
         var body: [String: Any] = [:]
-        if let data = request.httpBody,
-           let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any] {
+        // URLSession.shared converts httpBody → httpBodyStream before handing the
+        // request to URLProtocol, so we must read from the stream when httpBody is nil.
+        let requestBody: Data?
+        if let httpBody = request.httpBody {
+            requestBody = httpBody
+        } else if let bodyStream = request.httpBodyStream {
+            bodyStream.open()
+            var bodyData = Data()
+            let bufferSize = 4096
+            var readBuffer = [UInt8](repeating: 0, count: bufferSize)
+            while bodyStream.hasBytesAvailable {
+                let bytesRead = bodyStream.read(&readBuffer, maxLength: bufferSize)
+                if bytesRead > 0 { bodyData.append(contentsOf: readBuffer.prefix(bytesRead)) }
+            }
+            bodyStream.close()
+            requestBody = bodyData.isEmpty ? nil : bodyData
+        } else {
+            requestBody = nil
+        }
+        if let bodyData = requestBody, let json = try? JSONSerialization.jsonObject(with: bodyData) as? [String: Any] {
             body = json
         }
         Self.handler?(path, body)
