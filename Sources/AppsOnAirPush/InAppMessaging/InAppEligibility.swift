@@ -17,8 +17,8 @@ struct IamSnapshot: Sendable, Equatable {
 
     /// Both files were checked successfully within the last 72 h (M27).
     func isFresh(nowMs: Int) -> Bool {
-        guard let s = segments?.meta.fetchedAtMs, let m = messages?.meta.fetchedAtMs else { return false }
-        return nowMs - min(s, m) <= Self.staleLimitMs
+        guard let segmentsFetchedMs = segments?.meta.fetchedAtMs, let messagesFetchedMs = messages?.meta.fetchedAtMs else { return false }
+        return nowMs - min(segmentsFetchedMs, messagesFetchedMs) <= Self.staleLimitMs
     }
 }
 
@@ -107,21 +107,21 @@ final class IamDisplayState {
     /// Records a click; true when it is the first on this install.
     @discardableResult
     func markClicked(_ id: String) -> Bool {
-        guard var e = entries[id], !e.clicked else { return false }
-        e.clicked = true
-        entries[id] = e
+        guard var entry = entries[id], !entry.clicked else { return false }
+        entry.clicked = true
+        entries[id] = entry
         save()
         return true
     }
 
     /// Whether redisplay allows another display now (§4.4).
     func allows(_ id: String, _ redisplay: IamRedisplay, nowMs: Int) -> Bool {
-        guard let e = entries[id] else { return true }
-        let gapPassed = nowMs.subtractingReportingOverflow(e.lastShownMs).partialValue >= IamNum.ms(seconds: redisplay.delaySeconds)
+        guard let entry = entries[id] else { return true }
+        let gapPassed = nowMs.subtractingReportingOverflow(entry.lastShownMs).partialValue >= IamNum.ms(seconds: redisplay.delaySeconds)
         switch redisplay.mode {
         case .once: return false
         case .everyTime: return gapPassed
-        case .limited: return e.count < redisplay.limit && gapPassed
+        case .limited: return entry.count < redisplay.limit && gapPassed
         }
     }
 
@@ -129,9 +129,9 @@ final class IamDisplayState {
     func notePublished(_ ids: Set<String>, nowMs: Int) {
         var changed = false
         for id in ids {
-            guard var e = entries[id], nowMs - e.lastPublishedMs > Self.publishedRefreshMs else { continue }
-            e.lastPublishedMs = nowMs
-            entries[id] = e
+            guard var entry = entries[id], nowMs - entry.lastPublishedMs > Self.publishedRefreshMs else { continue }
+            entry.lastPublishedMs = nowMs
+            entries[id] = entry
             changed = true
         }
         let before = entries.count

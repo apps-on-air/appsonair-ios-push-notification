@@ -33,7 +33,7 @@ final class IamEventQueueTests: XCTestCase {
     }
 
     private func event(_ type: IamEventType = .impression, id: String = "m1", session: String? = "sess-1", at: Int? = nil) -> IamEvent {
-        IamEvent(type: type, messageId: id, displayId: 3, language: "en", timestampMs: at ?? clock.now,
+        IamEvent(type: type, messageId: id, displayId: "disp-uuid-1", language: "en", timestampMs: at ?? clock.now,
                  extras: ["renderer": .string("html")], sessionId: session)
     }
 
@@ -45,7 +45,7 @@ final class IamEventQueueTests: XCTestCase {
         let body = sent[0].body
         XCTAssertEqual(body["subscription_id"]?.string, "sub-1")
         XCTAssertEqual(body["session_id"]?.string, "sess-1")
-        XCTAssertEqual(body["display_id"], .int(3))
+        XCTAssertEqual(body["display_id"]?.string, "disp-uuid-1")
         XCTAssertEqual(body["language"]?.string, "en")
         XCTAssertEqual(body["platform"]?.string, "IOS")
         XCTAssertEqual(body["occurred_at"], .int(clock.now))
@@ -200,6 +200,7 @@ final class IamPublicEventsTests: XCTestCase {
         let m = IamFixtures.message()
         _ = e.onWillDisplay(m)
         state.recordShown(m.id, nowMs: 1)
+        e.onDisplayed(m, timeToVisibleMs: nil)
         e.onDismissed(m, reason: .backdrop, wasDisplayed: true)
         XCTAssertEqual(sent.last?.0, "in-app-messages/m1/dismiss")
         XCTAssertEqual(sent.last?.1["reason"]?.string, "BACKDROP")

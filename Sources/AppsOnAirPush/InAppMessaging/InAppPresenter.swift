@@ -704,10 +704,10 @@ final class IamPresenter: NSObject, IamDisplay, IamRenderListener, IamActionHost
     private static func isElement(_ element: Any?, inside view: UIView) -> Bool {
         var current: Any? = element
         for _ in 0..<32 {
-            if let v = current as? UIView { return v.isDescendant(of: view) }
-            if let e = current as? UIAccessibilityElement { current = e.accessibilityContainer; continue }
-            if let o = current as? NSObject, o.responds(to: NSSelectorFromString("accessibilityContainer")) {
-                current = o.value(forKey: "accessibilityContainer")
+            if let uiView = current as? UIView { return uiView.isDescendant(of: view) }
+            if let accessibilityElement = current as? UIAccessibilityElement { current = accessibilityElement.accessibilityContainer; continue }
+            if let nsObject = current as? NSObject, nsObject.responds(to: NSSelectorFromString("accessibilityContainer")) {
+                current = nsObject.value(forKey: "accessibilityContainer")
                 continue
             }
             return false

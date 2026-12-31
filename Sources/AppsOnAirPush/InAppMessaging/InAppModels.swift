@@ -444,7 +444,7 @@ enum IamMessageParser {
         for item in json?["messages"]?.array ?? [] {
             let result = parse(item)
             problems += result.problems
-            if let m = result.message { messages.append(m) }
+            if let message = result.message { messages.append(message) }
         }
         return (messages, problems)
     }

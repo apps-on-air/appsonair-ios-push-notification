@@ -55,8 +55,8 @@ typealias IamDisplayFactory = @MainActor (_ message: IamMessage, _ listener: Iam
 // MARK: - Queue
 
 /// Messages waiting to show, one at a time (§8.5). Deduped by id; ordered previews first, then
-/// priority (high first), then enqueue time, then id — a total order, so ties never fall in
-/// random order (item 37).
+/// priority (lowest number first: 0, 1, 2, …), then enqueue time, then id — a total order, so
+/// ties never fall in random order (item 37). Matches Android's ascending priority sort.
 struct IamDisplayQueue {
 
     struct Entry {
@@ -88,9 +88,9 @@ struct IamDisplayQueue {
     func peek() -> Entry? { entries.values.min(by: Self.precedes) }
 
     mutating func poll() -> Entry? {
-        guard let e = peek() else { return nil }
-        entries.removeValue(forKey: e.message.id)
-        return e
+        guard let topEntry = peek() else { return nil }
+        entries.removeValue(forKey: topEntry.message.id)
+        return topEntry
     }
 
     @discardableResult
@@ -102,11 +102,12 @@ struct IamDisplayQueue {
 
     func ids() -> [String] { entries.values.sorted(by: Self.precedes).map { $0.message.id } }
 
-    static func precedes(_ a: Entry, _ b: Entry) -> Bool {
-        if a.message.isPreview != b.message.isPreview { return a.message.isPreview }
-        if a.message.delivery.priority != b.message.delivery.priority { return a.message.delivery.priority > b.message.delivery.priority }
-        if a.enqueuedAt != b.enqueuedAt { return a.enqueuedAt < b.enqueuedAt }
-        return a.message.id < b.message.id
+    static func precedes(_ first: Entry, _ second: Entry) -> Bool {
+        if first.message.isPreview != second.message.isPreview { return first.message.isPreview }
+        // Lower priority number shows first — matches Android's ascending sort (0, 1, 2, …).
+        if first.message.delivery.priority != second.message.delivery.priority { return first.message.delivery.priority < second.message.delivery.priority }
+        if first.enqueuedAt != second.enqueuedAt { return first.enqueuedAt < second.enqueuedAt }
+        return first.message.id < second.message.id
     }
 }
 
@@ -295,10 +296,10 @@ final class IamDisplayEngine {
     /// A test preview: shown at once, ignoring triggers, frequency, audience and `paused`. A
     /// message on screen closes with SYSTEM and is not requeued (open decision 18, as Android).
     func showPreview(_ message: IamMessage) {
-        var m = message
-        m.isPreview = true
-        queue.offer(m, nowMs: uptime())
-        if let s = showing, !s.message.isPreview { s.display.dismiss(.system) }
+        var preview = message
+        preview.isPreview = true
+        queue.offer(preview, nowMs: uptime())
+        if let activeDisplay = showing, !activeDisplay.message.isPreview { activeDisplay.display.dismiss(.system) }
         pump()
     }
 
@@ -324,15 +325,15 @@ final class IamDisplayEngine {
         )
         var recheck: Int?
         var queued = 0
-        for m in messages {
-            if skippedThisSession.contains(m.id) || queue.contains(m.id) || showing?.message.id == m.id { continue }
-            if eligibility.check(m, snapshot, clock) != nil { continue }
-            if !mayShowAgain(m) { continue }
-            context.appOpen = !appOpenHandled.contains(m.id)
-            let result = IamTriggerEvaluator.evaluate(m.delivery, context)
+        for message in messages {
+            if skippedThisSession.contains(message.id) || queue.contains(message.id) || showing?.message.id == message.id { continue }
+            if eligibility.check(message, snapshot, clock) != nil { continue }
+            if !mayShowAgain(message) { continue }
+            context.appOpen = !appOpenHandled.contains(message.id)
+            let result = IamTriggerEvaluator.evaluate(message.delivery, context)
             if result.matched {
-                if m.delivery.isOnAppOpen { appOpenHandled.insert(m.id) }
-                if queue.offer(m, nowMs: uptime()) { queued += 1 }
+                if message.delivery.isOnAppOpen { appOpenHandled.insert(message.id) }
+                if queue.offer(message, nowMs: uptime()) { queued += 1 }
             } else if let r = result.recheckInMs {
                 recheck = min(recheck ?? .max, r)
             }
@@ -488,8 +489,8 @@ final class IamDisplayEngine {
             guard let self else { return }
             self.windowWait = nil
             // Still nothing to show on: behind whatever was queued meanwhile.
-            if let e = self.queue.remove(entry.message.id) {
-                self.queue.offer(e.message, nowMs: self.uptime(), failures: e.failures)
+            if let removedEntry = self.queue.remove(entry.message.id) {
+                self.queue.offer(removedEntry.message, nowMs: self.uptime(), failures: removedEntry.failures)
             }
             self.pump()
         }

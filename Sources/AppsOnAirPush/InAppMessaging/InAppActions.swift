@@ -317,23 +317,23 @@ final class IamLocationPrompt {
         guard let cls = NSClassFromString("CLLocationManager") as? NSObject.Type else {
             return "CoreLocation is not linked into the app"
         }
-        let m = manager ?? cls.init()
-        manager = m
-        let status = currentStatus(m)
+        let locationManager = manager ?? cls.init()
+        manager = locationManager
+        let status = currentStatus(locationManager)
         guard status == .notDetermined else {
             onResult?(status == .always || status == .whenInUse)
             return nil
         }
         let selector = NSSelectorFromString("requestWhenInUseAuthorization")
-        guard m.responds(to: selector) else { return "CLLocationManager can't request authorization" }
-        m.perform(selector)
+        guard locationManager.responds(to: selector) else { return "CLLocationManager can't request authorization" }
+        locationManager.perform(selector)
         // The system alert makes the app inactive; the answer is readable once it is active again.
         observer.map(NotificationCenter.default.removeObserver)
         observer = NotificationCenter.default.addObserver(forName: UIApplication.didBecomeActiveNotification, object: nil, queue: .main) { _ in
             MainActor.assumeIsolated {
                 let prompt = IamLocationPrompt.shared
-                guard let m = prompt.manager else { return }
-                let status = prompt.currentStatus(m)
+                guard let locationManager = prompt.manager else { return }
+                let status = prompt.currentStatus(locationManager)
                 guard status != .notDetermined else { return }
                 prompt.observer.map(NotificationCenter.default.removeObserver)
                 prompt.observer = nil

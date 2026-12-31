@@ -54,6 +54,17 @@ public final class AOAPushUser: NSObject {
         AppPushService.User.pushSubscription.optOut()
     }
 
+    /// Returns the opted-in state via callback, fetching from the backend if the
+    /// subscription is registered. Mirrors Android `PushUser.PushSubscription.getOptedIn`.
+    @objc
+    public static func getOptedIn(_ completion: @escaping @Sendable (Bool) -> Void) {
+        Task { @MainActor in
+            AppPushService.User.pushSubscription.getOptedIn { optedIn in
+                completion(optedIn)
+            }
+        }
+    }
+
     // MARK: - Tags
 
     /// Set a single tag for audience segmentation.

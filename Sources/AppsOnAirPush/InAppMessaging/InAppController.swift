@@ -404,6 +404,11 @@ final class IamPreviews {
         if let s = userInfo[previewKey] as? String, !s.trimmingCharacters(in: .whitespaces).isEmpty { return s }
         if let custom = userInfo["custom"] as? [String: Any], let s = custom[previewKey] as? String, !s.isEmpty { return s }
         if let data = userInfo["data"] as? [String: Any], let s = data[previewKey] as? String, !s.isEmpty { return s }
+        // Android commit 6a211f6: `additional_data` is a JSON-encoded string on some push providers.
+        if let additionalDataStr = userInfo["additional_data"] as? String,
+           let encoded = additionalDataStr.data(using: .utf8),
+           let parsed = try? JSONSerialization.jsonObject(with: encoded) as? [String: Any],
+           let s = parsed[previewKey] as? String, !s.isEmpty { return s }
         return nil
     }
 
@@ -547,7 +552,7 @@ final class IamRuntime {
         events = queue
         let startCheck = appId.isEmpty ? nil : IamStartCheck(transport: IamController.shared.transport, appId: appId)
         let appVersion = self.appVersion
-        let e = IamDisplayEngine(
+        let displayEngine = IamDisplayEngine(
             triggers: triggers,
             state: state,
             eligibility: IamDeviceEligibility(
@@ -585,17 +590,17 @@ final class IamRuntime {
             emitError: { AppPushService.emitError($0) }
         )
         publicEvents = pub
-        e.events = pub
-        e.paused = paused
-        engine = e
+        displayEngine.events = pub
+        displayEngine.paused = paused
+        engine = displayEngine
         warmUpForListeners() // listeners added before initialize()
         previews = IamPreviews(
-            show: { [weak e] in e?.showPreview($0) },
+            show: { [weak displayEngine] in displayEngine?.showPreview($0) },
             isForeground: { UIApplication.shared.applicationState == .active },
             subscriptionId: { AppPushService.subscriptionId },
             isTestDevice: { IamController.shared.snapshot.config.isTestDevice }
         )
-        triggers.onChange = { [weak e] keys in e?.onTriggersChanged(keys) }
+        triggers.onChange = { [weak displayEngine] keys in displayEngine?.onTriggersChanged(keys) }
         let controller = IamController.shared
         controller.onSnapshot = { [weak self] snapshot in self?.publish(snapshot) }
         controller.start(appId: appId)
@@ -611,7 +616,7 @@ final class IamRuntime {
     /// A message from the app itself, shown as a test preview (`Debug.showInAppMessage`): no
     /// triggers, audience, schedule or frequency checks, no events sent and nothing counted.
     func showLocalPreview(_ json: String) -> Bool {
-        guard let e = engine else {
+        guard let displayEngine = engine else {
             AppPushService.log("IAM: showInAppMessage() before initialize() — nothing shown.", level: .warn)
             return false
         }
@@ -624,7 +629,7 @@ final class IamRuntime {
             AppPushService.log("IAM: showInAppMessage(): \(result.problems.joined(separator: "; "))", level: .warn)
         }
         guard let message = result.message else { return false }
-        e.showPreview(message)
+        displayEngine.showPreview(message)
         return true
     }
 
@@ -647,8 +652,8 @@ final class IamRuntime {
                 guard let self, generation == self.publishGeneration else { return }
                 self.parsed = messages
                 self.parsedFrom = snapshot.messages
-                for p in unsupported {
-                    AppPushService.emitError(PushError(code: .iamUnsupportedMessage, message: "In-app message \(p)"))
+                for problem in unsupported {
+                    AppPushService.emitError(PushError(code: .iamUnsupportedMessage, message: "In-app message \(problem)"))
                 }
                 self.engine?.onSnapshot(snapshot, parsed: messages)
             }
@@ -662,7 +667,7 @@ final class IamRuntime {
         for item in json?["messages"]?.array ?? [] {
             let result = IamMessageParser.parse(item)
             problems += result.problems
-            if let m = result.message { out.append(m) }
+            if let message = result.message { out.append(message) }
         }
         if !problems.isEmpty { AppPushService.log("IAM: messages file — \(problems.joined(separator: "; "))", level: .warn) }
         return (out, problems.filter { $0.contains(IamMessageParser.needsNewerBridge) })

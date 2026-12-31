@@ -83,7 +83,7 @@ final class IamDisplayQueueTests: XCTestCase {
         q.offer(IamFixtures.message(id: "b", extra: #""priority":1"#), nowMs: 10)
         q.offer(IamFixtures.message(id: "a", extra: #""priority":1"#), nowMs: 10)
         q.offer(IamFixtures.message(id: "old", extra: #""priority":1"#), nowMs: 5)
-        q.offer(IamFixtures.message(id: "high", extra: #""priority":5"#), nowMs: 20)
+        q.offer(IamFixtures.message(id: "high", extra: #""priority":0"#), nowMs: 20)
         var preview = IamFixtures.message(id: "p")
         preview.isPreview = true
         q.offer(preview, nowMs: 30)
@@ -215,7 +215,7 @@ final class IamDisplayEngineTests: XCTestCase {
     }
 
     func testGapBetweenMessages() {
-        load([IamFixtures.message(id: "a", extra: #""priority":2"#), IamFixtures.message(id: "b")])
+        load([IamFixtures.message(id: "a"), IamFixtures.message(id: "b")])
         engine.onSessionStarted()
         XCTAssertEqual(engine.showingId, "a")
         showAndClose()
@@ -228,7 +228,7 @@ final class IamDisplayEngineTests: XCTestCase {
 
     func testHeadRecheckedBeforeShowing() {
         // item 38
-        load([IamFixtures.message(id: "a", extra: #""priority":2"#), IamFixtures.message(id: "b")])
+        load([IamFixtures.message(id: "a"), IamFixtures.message(id: "b")])
         engine.onSessionStarted()
         eligibility.blocked["b"] = "consent withdrawn"
         showAndClose()
@@ -338,7 +338,7 @@ final class IamDisplayEngineTests: XCTestCase {
 
     func testBackgroundLeavesMessageButStopsQueue() {
         // item 41
-        load([IamFixtures.message(id: "a", extra: #""priority":2"#), IamFixtures.message(id: "b")])
+        load([IamFixtures.message(id: "a"), IamFixtures.message(id: "b")])
         engine.onSessionStarted()
         current!.appear()
         engine.onBackground()
@@ -360,7 +360,7 @@ final class IamDisplayEngineTests: XCTestCase {
             uptime: { [unowned self] in self.clock.now }, wallClock: { [unowned self] in self.clock.now })
         engine.events = events
         engine.onSnapshot(IamFixtures.snapshot(nowMs: clock.now),
-                          parsed: [IamFixtures.message(id: "a", extra: #""priority":2"#), IamFixtures.message(id: "b")])
+                          parsed: [IamFixtures.message(id: "a"), IamFixtures.message(id: "b")])
         engine.onSessionStarted()
         XCTAssertEqual(engine.showingId, "a")
         weakDisplays[0].appear()

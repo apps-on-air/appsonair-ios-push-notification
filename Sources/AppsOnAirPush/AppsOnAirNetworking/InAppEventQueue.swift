@@ -93,13 +93,14 @@ enum IamEventType: String, Sendable {
     }
 }
 
-/// One report for S2–S5 (§8.3, master §8.10). `displayId` is the message's display counter
-/// (an integer, persisted). `sessionId` is the session the event happened in, stored when the
-/// event is created; when none was known yet, the one current at send time is used.
+/// One report for S2–S5 (§8.3, master §8.10). `displayId` is a UUID generated when the message
+/// becomes visible (one per display, matches Android). `sessionId` is the session the event
+/// happened in, stored when the event is created; when none was known yet, the one current at
+/// send time is used.
 struct IamEvent: Sendable, Equatable {
     let type: IamEventType
     let messageId: String
-    let displayId: Int
+    let displayId: String
     /// Language of the loaded `inapp/{lang}.json`.
     let language: String?
     let timestampMs: Int
@@ -110,32 +111,34 @@ struct IamEvent: Sendable, Equatable {
 
     /// `subscription_id, session_id, display_id, language, platform, occurred_at` plus the extras.
     func body(subscriptionId: String, currentSessionId: String?) -> IamJSON {
-        var o = extras
-        o["subscription_id"] = .string(subscriptionId)
-        if let sid = sessionId ?? currentSessionId { o["session_id"] = .string(sid) }
-        o["display_id"] = .int(displayId)
-        if let language { o["language"] = .string(language) }
-        o["platform"] = .string(Self.platform)
+        var payload = extras
+        payload["subscription_id"] = .string(subscriptionId)
+        if let sid = sessionId ?? currentSessionId { payload["session_id"] = .string(sid) }
+        payload["display_id"] = .string(displayId)
+        if let language { payload["language"] = .string(language) }
+        payload["platform"] = .string(Self.platform)
         // Epoch ms, like the other SDK time fields.
-        o["occurred_at"] = .int(timestampMs)
-        return .object(o)
+        payload["occurred_at"] = .int(timestampMs)
+        return .object(payload)
     }
 
     func toJSON() -> IamJSON {
-        var o: [String: IamJSON] = [
-            "type": .string(type.rawValue), "message_id": .string(messageId), "display_id": .int(displayId),
+        var json: [String: IamJSON] = [
+            "type": .string(type.rawValue), "message_id": .string(messageId), "display_id": .string(displayId),
             "timestamp": .int(timestampMs), "extras": .object(extras),
         ]
-        o["language"] = language.map(IamJSON.string) ?? IamJSON.null
-        o["session_id"] = sessionId.map(IamJSON.string) ?? IamJSON.null
-        return .object(o)
+        json["language"] = language.map(IamJSON.string) ?? IamJSON.null
+        json["session_id"] = sessionId.map(IamJSON.string) ?? IamJSON.null
+        return .object(json)
     }
 
     static func from(_ json: IamJSON) -> IamEvent? {
         guard let type = json["type"]?.string.flatMap(IamEventType.init(rawValue:)),
               let messageId = json["message_id"]?.string,
-              let displayId = json["display_id"]?.int,
               let ts = json["timestamp"]?.int else { return nil }
+        // Accept both UUID String (current) and Int (events persisted by an older build).
+        let displayId = json["display_id"]?.string ?? json["display_id"]?.int.map(String.init)
+        guard let displayId else { return nil }
         return IamEvent(type: type, messageId: messageId, displayId: displayId, language: json["language"]?.string,
                         timestampMs: ts, extras: json["extras"]?.object ?? [:], sessionId: json["session_id"]?.string)
     }
@@ -308,6 +311,8 @@ final class IamPublicEvents: IamPresenterListener {
 
     /// Messages the app was told are displaying; only those get dismiss callbacks.
     private var visible = Set<String>()
+    /// UUID generated when each message becomes visible; used as display_id for all events in that display.
+    private var displayIds: [String: String] = [:]
 
     init(lifecycle: @escaping () -> [InAppLifecycleListener],
          clicks: @escaping () -> [InAppClickListener],
@@ -342,6 +347,7 @@ final class IamPublicEvents: IamPresenterListener {
     }
 
     func onDisplayed(_ message: IamMessage, timeToVisibleMs: Int?) {
+        displayIds[message.id] = UUID().uuidString
         let event = InAppDisplayEvent(messageId: message.id)
         lifecycle().forEach { $0.iamDidDisplay(event: event) }
         var extras: [String: IamJSON] = ["renderer": .string("html")]
@@ -382,6 +388,7 @@ final class IamPublicEvents: IamPresenterListener {
         if wasDisplayed && reason != .action {
             record(message, .dismiss, ["reason": .string(reason.rawValue)])
         }
+        displayIds.removeValue(forKey: message.id)
     }
 
     func onError(_ message: IamMessage, code: PushError.Code, detail: String) {
@@ -390,8 +397,8 @@ final class IamPublicEvents: IamPresenterListener {
 
     private func record(_ message: IamMessage, _ type: IamEventType, _ extras: [String: IamJSON]) {
         guard !message.isPreview, consent(), let queue else { return }
-        // Never counted = never visible.
-        guard let displayId = state[message.id]?.count else { return }
+        // No display id means the message was never shown in this session — skip.
+        guard let displayId = displayIds[message.id] else { return }
         queue.enqueue(IamEvent(type: type, messageId: message.id, displayId: displayId, language: language(),
                                timestampMs: clock(), extras: extras, sessionId: sessionId()))
     }

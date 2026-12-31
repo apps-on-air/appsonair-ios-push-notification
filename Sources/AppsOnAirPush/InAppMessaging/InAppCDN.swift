@@ -50,8 +50,8 @@ enum IamCdnResource: Sendable, Hashable, CustomStringConvertible {
     /// integer `v` the SDK supports and the list as an array. Nil when valid.
     func validate(_ json: IamJSON) -> String? {
         guard let obj = json.object else { return "not a JSON object" }
-        guard let v = obj["v"]?.int, v >= 1 else { return "v is not a positive integer (\(obj["v"]?.jsonString ?? "null"))" }
-        if v > Self.supportedVersion { return "v \(v) is newer than this SDK supports (\(Self.supportedVersion))" }
+        guard let schemaVersion = obj["v"]?.int, schemaVersion >= 1 else { return "v is not a positive integer (\(obj["v"]?.jsonString ?? "null"))" }
+        if schemaVersion > Self.supportedVersion { return "v \(schemaVersion) is newer than this SDK supports (\(Self.supportedVersion))" }
         guard obj[listKey]?.array != nil else { return "\(listKey) is not an array" }
         return nil
     }
@@ -158,9 +158,9 @@ struct IamFileStore: Sendable {
     @discardableResult
     func saveMeta(_ resource: IamCdnResource, _ meta: IamCdnFileMeta) -> Bool {
         guard let url = metaURL(resource) else { return false }
-        var m = meta
-        m.appId = appId ?? meta.appId
-        return IamStorage.write(m.toJSON().jsonData, to: url)
+        var fileMeta = meta
+        fileMeta.appId = appId ?? meta.appId
+        return IamStorage.write(fileMeta.toJSON().jsonData, to: url)
     }
 
     /// Removes every saved CDN file (config from another app id, item 14).
@@ -251,8 +251,8 @@ final class IamURLSessionTransport: IamCdnTransport {
         }
         guard let http = response as? HTTPURLResponse else { throw URLError(.badServerResponse) }
         var headers: [String: String] = [:]
-        for (k, v) in http.allHeaderFields {
-            if let k = k as? String { headers[k.lowercased()] = "\(v)" }
+        for (headerKey, headerValue) in http.allHeaderFields {
+            if let headerKey = headerKey as? String { headers[headerKey.lowercased()] = "\(headerValue)" }
         }
         if method == "HEAD" || http.statusCode != 200 {
             bytes.task.cancel()

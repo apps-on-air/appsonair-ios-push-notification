@@ -60,12 +60,32 @@ extension AppPushService {
                 AppPushService.syncOptInStateIfReady(reason: .optOut)
             }
 
+            /// Returns the opted-in state via callback, fetching from the backend if the
+            /// subscription is registered. Falls back to the local cache on network failure.
+            /// Mirrors Android `PushUser.PushSubscription.getOptedIn(callback:)`.
+            public func getOptedIn(_ completion: @escaping @MainActor (Bool) -> Void) {
+                let local = optedIn
+                guard let subscriptionId = AppPushService.subscriptionId, !subscriptionId.isEmpty else {
+                    completion(local)
+                    return
+                }
+                AppsOnAirSubscriptionAPI.fetchOptedIn(localFallback: local, completion: completion)
+            }
+
             public func addObserver(_ observer: PushSubscriptionObserver) {
                 AppPushService.shared.pushSubscriptionObservers.append(observer)
             }
 
             public func removeObserver(_ observer: PushSubscriptionObserver) {
                 AppPushService.shared.pushSubscriptionObservers.removeAll { $0 === observer }
+            }
+
+            internal func replaceOptedIn(_ newOptedIn: Bool) {
+                guard newOptedIn != optedIn else { return }
+                let previous = PushSubscriptionState(token: token, optedIn: optedIn)
+                AppPushService.shared.isOptedOut = !newOptedIn
+                UserDefaults.standard.set(!newOptedIn, forKey: "com.appsonair.push.isOptedOut")
+                notifyObservers(previous: previous)
             }
 
             private func notifyObservers(previous: PushSubscriptionState) {

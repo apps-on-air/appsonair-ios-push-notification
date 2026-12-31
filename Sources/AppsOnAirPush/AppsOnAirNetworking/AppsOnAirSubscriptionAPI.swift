@@ -609,6 +609,57 @@ enum AppsOnAirSubscriptionAPI {
     /// Send DELETE /v1/subscriptions/<subscriptionId> and return the raw result on
     /// the main actor.
     ///
+    /// Fetch the server-authoritative opted-in state for this subscription.
+    /// Hits `GET /v1/subscriptions/<subscriptionId>/opted-in` and returns the
+    /// parsed `optedIn` bool on the main actor; falls back to the local cache on
+    /// any error. Mirrors Android `PushSubscriptionService.fetchOptedIn()`.
+    static func fetchOptedIn(
+        localFallback: Bool,
+        completion: @escaping @MainActor (Bool) -> Void
+    ) {
+        guard let subscriptionId = AppPushService.subscriptionId, !subscriptionId.isEmpty else {
+            AppPushService.log("Fetch opted-in skipped — no subscription id yet.", level: .debug)
+            Task { @MainActor in completion(localFallback) }
+            return
+        }
+        let endpoint = EnvironmentConfig.subscriptionById + subscriptionId + "/opted-in"
+        guard let url = URL(string: endpoint) else {
+            AppPushService.log("Fetch opted-in — invalid URL '\(endpoint)'.", level: .error)
+            Task { @MainActor in completion(localFallback) }
+            return
+        }
+        var request = URLRequest(url: url)
+        request.httpMethod = "GET"
+        request.timeoutInterval = 20
+        request.setValue(AppPushService.shared._appId,    forHTTPHeaderField: "X-App-Id")
+        request.setValue(AppsOnAirDeviceInfo.sdkVersion, forHTTPHeaderField: "X-SDK-Version")
+        request.setValue("ios",                          forHTTPHeaderField: "X-Platform")
+        request.setValue(AppsOnAirIamBridge.headerValue, forHTTPHeaderField: AppsOnAirIamBridge.headerName)
+
+        AppPushService.log("Fetch opted-in → GET \(url.absoluteString)", level: .debug)
+        URLSession.shared.dataTask(with: request) { data, response, error in
+            let status = (response as? HTTPURLResponse)?.statusCode ?? -1
+            if let error {
+                AppPushService.log("Fetch opted-in failed — \(error.localizedDescription). Returning local cache.", level: .error)
+                Task { @MainActor in completion(localFallback) }
+                return
+            }
+            var optedIn = localFallback
+            if let data, let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any] {
+                // camelCase per the contract; snake_case as a fallback (mirrors Android).
+                if let value = json["optedIn"] as? Bool { optedIn = value }
+                else if let value = json["opted_in"] as? Bool { optedIn = value }
+            } else {
+                AppPushService.log("Fetch opted-in — HTTP \(status) unreadable body. Returning local cache.", level: .error)
+            }
+            AppPushService.log("Opted-in fetched: \(optedIn).", level: .info)
+            Task { @MainActor in
+                AppPushService.User.pushSubscription.replaceOptedIn(optedIn)
+                completion(optedIn)
+            }
+        }.resume()
+    }
+
     /// Mirrors `updateOptInState` — this ONLY builds and sends the request. There
     /// is no request body, so no `Content-Type` header is set. When the request
     /// cannot be built (no `subscriptionId`, bad URL) the completion is called

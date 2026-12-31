@@ -60,8 +60,8 @@ enum IamBridgeProtocol {
         if raw.utf8.count > maxMessageBytes { return .rejected("larger than \(maxMessageBytes) bytes") }
         guard let env = IamJSON.parse(raw)?.object else { return .rejected("not a JSON object") }
         // `v` must be the integer 1 (not 1.0, not "1").
-        guard let v = env["v"]?.int else { return .rejected("v is not an integer") }
-        if v > version || v < 1 { return .rejected("unsupported bridge version \(v)") }
+        guard let protocolVersion = env["v"]?.int else { return .rejected("v is not an integer") }
+        if protocolVersion > version || protocolVersion < 1 { return .rejected("unsupported bridge version \(protocolVersion)") }
         guard let type = env["type"]?.string else { return .rejected("type missing") }
         let payload: [String: IamJSON]
         switch env["payload"] {
@@ -71,17 +71,17 @@ enum IamBridgeProtocol {
         }
         switch type {
         case "rendered":
-            guard let h = height(payload) else { return .rejected("rendered without a valid height") }
-            return .ok(.rendered(height: h, pageId: id(payload, "page_id"), pages: ids(payload["pages"]), features: ids(payload["features"])))
+            guard let contentHeight = height(payload) else { return .rejected("rendered without a valid height") }
+            return .ok(.rendered(height: contentHeight, pageId: id(payload, "page_id"), pages: ids(payload["pages"]), features: ids(payload["features"])))
         case "resize":
-            guard let h = height(payload) else { return .rejected("resize without a valid height") }
-            return .ok(.resize(height: h))
+            guard let contentHeight = height(payload) else { return .rejected("resize without a valid height") }
+            return .ok(.resize(height: contentHeight))
         case "action":
-            guard let a = id(payload, "action_id") else { return .rejected("action without action_id") }
-            return .ok(.action(actionId: a, pageId: id(payload, "page_id")))
+            guard let actionId = id(payload, "action_id") else { return .rejected("action without action_id") }
+            return .ok(.action(actionId: actionId, pageId: id(payload, "page_id")))
         case "page_view":
-            guard let p = id(payload, "page_id") else { return .rejected("page_view without page_id") }
-            return .ok(.pageView(pageId: p))
+            guard let pageId = id(payload, "page_id") else { return .rejected("page_view without page_id") }
+            return .ok(.pageView(pageId: pageId))
         case "close":
             return .ok(.close)
         case "error":
@@ -145,25 +145,25 @@ enum IamBridgeProtocol {
 
     // MARK: helpers
 
-    private static func height(_ p: [String: IamJSON]) -> Int? {
-        guard let d = p["height"]?.number, d > 0, d <= Double(maxHeight) else { return nil }
-        return Int(d.rounded(.up))
+    private static func height(_ payload: [String: IamJSON]) -> Int? {
+        guard let heightValue = payload["height"]?.number, heightValue > 0, heightValue <= Double(maxHeight) else { return nil }
+        return Int(heightValue.rounded(.up))
     }
 
-    private static func id(_ p: [String: IamJSON], _ key: String) -> String? {
-        guard let s = p[key]?.nonBlankString, s.count <= maxIdChars else { return nil }
-        return s
+    private static func id(_ payload: [String: IamJSON], _ key: String) -> String? {
+        guard let value = payload[key]?.nonBlankString, value.count <= maxIdChars else { return nil }
+        return value
     }
 
     private static func ids(_ raw: IamJSON?) -> [String] {
-        (raw?.array ?? []).prefix(50).compactMap { e in
-            guard let s = e.nonBlankString, s.count <= maxIdChars else { return nil }
-            return s
+        (raw?.array ?? []).prefix(50).compactMap { element in
+            guard let value = element.nonBlankString, value.count <= maxIdChars else { return nil }
+            return value
         }
     }
 
-    private static func text(_ p: [String: IamJSON], _ key: String) -> String {
-        String((p[key]?.string ?? "").prefix(maxTextChars))
+    private static func text(_ payload: [String: IamJSON], _ key: String) -> String {
+        String((payload[key]?.string ?? "").prefix(maxTextChars))
     }
 }
 

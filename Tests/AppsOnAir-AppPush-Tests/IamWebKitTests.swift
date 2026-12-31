@@ -6,6 +6,16 @@ import WebKit
 @MainActor
 final class IamWebKitTests: XCTestCase {
 
+    // WebKit does not execute JavaScript on WKWebViews that are off-screen in iOS 16+.
+    // A shared UIWindow keeps every test WebView in the view hierarchy so navigation
+    // callbacks and JS bridge messages fire reliably in the simulator.
+    private static let testWindow: UIWindow = {
+        let window = UIWindow(frame: CGRect(x: 0, y: 0, width: 320, height: 600))
+        window.isHidden = false
+        window.makeKeyAndVisible()
+        return window
+    }()
+
     final class Listener: IamRenderListener {
         var log: [String] = []
         var onEvent: (() -> Void)?
@@ -29,15 +39,24 @@ final class IamWebKitTests: XCTestCase {
     </script></body></html>
     """
 
+    /// Attaches `webView` to the shared test window so WebKit executes JavaScript,
+    /// then loads `html` into it. Must be called on the main actor.
     private func load(_ html: String, listener: Listener, into web: IamWebView = IamWebView(),
                       env: IamRenderEnvironment = IamRenderEnvironment(viewportWidth: 320, viewportHeight: 600)) -> (IamWebView, IamRenderSession) {
         web.view.frame = CGRect(x: 0, y: 0, width: 320, height: 600)
+        Self.testWindow.addSubview(web.view)
         // A cold WebKit start in the simulator can take longer than the 5 s production limit.
         let session = IamRenderSession(listener: listener, timeoutMs: 30_000)
         let initPayload = IamBridgeProtocol.initPayload(env, language: "en",
                                                         isPreview: false, position: "MODAL", sdkVersion: "test")
         web.load(IamHtmlDocument.prepare(html, bootstrap: IamBridgeScript.build(initPayload: initPayload), theme: "light"), session: session)
         return (web, session)
+    }
+
+    /// Attaches a bare WebView to the test window so prewarm navigation fires.
+    private func attachToWindow(_ web: IamWebView) {
+        web.view.frame = CGRect(x: 0, y: 0, width: 320, height: 600)
+        Self.testWindow.addSubview(web.view)
     }
 
     private func waitFor(_ listener: Listener, timeout: TimeInterval = 30, _ done: @escaping ([String]) -> Bool) {
@@ -99,6 +118,7 @@ final class IamWebKitTests: XCTestCase {
     /// A pre-warmed WebView (pool warm-up) loads its empty page, then renders a message normally.
     func testPrewarmedViewRendersMessage() {
         let web = IamWebView()
+        attachToWindow(web)
         web.prewarm()
         XCTAssertTrue(waitUntil { web.view.url == IamWebView.prewarmURL && !web.view.isLoading }, "warm page loaded")
         let listener = Listener()
@@ -110,6 +130,7 @@ final class IamWebKitTests: XCTestCase {
     /// A message loaded while the warm page is still loading replaces it without a failure.
     func testMessageLoadedDuringPrewarmRenders() {
         let web = IamWebView()
+        attachToWindow(web)
         web.prewarm()
         let listener = Listener()
         _ = load(page, listener: listener, into: web)

@@ -202,11 +202,12 @@ enum IamSegmentEvaluator {
 
     private static let versionRegex = try! NSRegularExpression(pattern: "^\\s*v?(\\d+(?:\\.\\d+)*)")
 
-    private static func numericParts(_ v: String) -> [Int]? {
-        let range = NSRange(v.startIndex..., in: v)
-        guard let m = versionRegex.firstMatch(in: v, range: range), let r = Range(m.range(at: 1), in: v) else { return nil }
+    private static func numericParts(_ versionString: String) -> [Int]? {
+        let range = NSRange(versionString.startIndex..., in: versionString)
+        guard let match = versionRegex.firstMatch(in: versionString, range: range),
+              let capturedRange = Range(match.range(at: 1), in: versionString) else { return nil }
         var out: [Int] = []
-        for part in v[r].split(separator: ".") {
+        for part in versionString[capturedRange].split(separator: ".") {
             guard let n = Int(part) else { return nil }
             out.append(n)
         }
