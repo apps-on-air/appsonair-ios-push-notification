@@ -89,6 +89,43 @@ public final class AppPushService: NSObject {
     /// none of these calls is silently dropped by the race.
     internal var pendingSubscriptionActions: [() -> Void] = []
 
+    /// Syncs waiting for their turn that read their value when they run. A second change of
+    /// the same kind meanwhile needs no request of its own.
+    internal var queuedSyncs: Set<SyncKind> = []
+    /// Tags / aliases added since the last request left, sent together in one POST.
+    internal var tagBatch: KeyValueBatch?
+    internal var aliasBatch: KeyValueBatch?
+    /// Tags / aliases whose POST failed for now: they join the next one.
+    internal var unsentTags: [String: String] = [:]
+    internal var unsentAliases: [String: String] = [:]
+    /// Tag requests not answered yet: a response's tags must not replace the local ones.
+    internal var pendingTagRequests = 0
+    /// User data requests (tags, aliases, email, user id) go out one at a time, in order.
+    internal var userDataQueue: [(_ done: @escaping () -> Void) -> Void] = []
+    internal var userDataRequestInFlight = false
+    /// Goes up on `logout()`: what the previous user queued is dropped, not sent for the next one.
+    internal var userGeneration = 0
+    /// The user id the backend accepted this launch, and for which subscription.
+    internal var syncedExternalId: (subscriptionId: String, externalId: String)?
+    /// The push token the backend holds, from this launch's registration or a token PATCH.
+    internal var syncedPushToken: String?
+    /// True from `logout()` until its subscription is replaced (or the DELETE failed). Other
+    /// syncs wait, so a `login()` right after lands on the new subscription, not the deleted one.
+    internal var isReplacingSubscription = false
+    /// `logout()` came while a registration was on the wire: its subscription is replaced after it.
+    internal var logoutAfterRegistration = false
+    /// Retries of a failed registration, this launch.
+    internal var registrationRetries = 0
+    internal static let registrationRetryDelays: [TimeInterval] = [5, 15, 45]
+    private static let maxRetryAfter: TimeInterval = 300
+
+    internal enum SyncKind { case enabled, externalId, optIn, language }
+
+    /// Key/value pairs that leave in one request.
+    internal final class KeyValueBatch {
+        var values: [String: String] = [:]
+    }
+
     /// Last-known OS notification authorization status. Refreshed on `initialize()`,
     /// on every app foreground, and after each permission request. Backs the
     /// synchronous `Notifications.permission` / `.permissionNative` / `.canRequestPermission`.
@@ -282,13 +319,6 @@ public final class AppPushService: NSObject {
         // this again the moment the token arrives. The POST itself is gated on
         // connectivity via AppsOnAirNetworkMonitor.
         registerSubscriptionIfReady(reason: .initialize)
-
-        // AOA: pull the backend's tag and alias sets into the local cache so
-        // getTags()/getAliases() read fresh data synchronously. No-ops until a
-        // subscriptionId exists (a prior launch's, restored from storage);
-        // registerSubscriptionIfReady() triggers both again on first registration.
-        refreshTagsIfReady(reason: .tagsFetched)
-        refreshAliasesIfReady(reason: .aliasesFetched)
     }
 
     /// Register a listener to receive push events and errors.
@@ -438,6 +468,10 @@ public final class AppPushService: NSObject {
             log("subscription request already in flight — skip (\(reason))", level: .debug)
             return
         }
+        guard !shared.isReplacingSubscription || reason == .logout else {
+            log("logout is replacing the subscription — skip (\(reason))", level: .debug)
+            return
+        }
         guard let token = shared.storage.getApnsToken(), !token.isEmpty else {
             log("no push token yet — subscription deferred (\(reason))", level: .info)
             return
@@ -446,7 +480,8 @@ public final class AppPushService: NSObject {
         log("subscription ready to register (\(reason)) — waiting for connectivity", level: .debug)
         AppsOnAirNetworkMonitor.runWhenConnected {
             // State may have changed while queued for connectivity.
-            guard !shared.didRegisterSubscription, !shared.subscriptionRequestInFlight else { return }
+            guard !shared.didRegisterSubscription, !shared.subscriptionRequestInFlight,
+                  !shared.isReplacingSubscription || reason == .logout else { return }
             shared.subscriptionRequestInFlight = true
 
             // On reopen, a sessionId can survive from a previous run that was
@@ -455,13 +490,22 @@ public final class AppPushService: NSObject {
             AppsOnAirSessionManager.shared.endStaleSessionIfNeeded {
                 log("POST /v1/subscriptions (\(reason))", level: .debug)
                 let tagEditsAtStart = shared.tagEdits
+                let sentToken = shared.storage.getApnsToken()
+                let sentExternalId = shared.externalId
 
                 AppsOnAirSubscriptionAPI.registerDevice { data, response, error in
                     shared.subscriptionRequestInFlight = false
                     let status = (response as? HTTPURLResponse)?.statusCode ?? -1
+                    let replaceNow = shared.logoutAfterRegistration
+                    shared.logoutAfterRegistration = false
 
+                    if replaceNow, error != nil || !(200..<300).contains(status) {
+                        shared.isReplacingSubscription = false
+                        if subscriptionId != nil { deleteSubscriptionOnLogout(); return }
+                    }
                     if let error {
                         log("/v1/subscriptions error (\(reason)): \(error.localizedDescription)", level: .error)
+                        retryRegistration(after: nil)
                         return
                     }
                     let bodyText = data.flatMap { String(data: $0, encoding: .utf8) } ?? ""
@@ -469,11 +513,17 @@ public final class AppPushService: NSObject {
 
                     guard (200..<300).contains(status) else {
                         log("/v1/subscriptions non-2xx — not marking registered", level: .error)
+                        if status == 408 || status == 429 || status >= 500 {
+                            let header = (response as? HTTPURLResponse)?.value(forHTTPHeaderField: "Retry-After")
+                            retryRegistration(after: header.flatMap(TimeInterval.init))
+                        }
                         return
                     }
 
                     // Success — this is the one registration for this launch.
                     shared.didRegisterSubscription = true
+                    shared.registrationRetries = 0
+                    shared.syncedPushToken = sentToken
                     shared.storage.markRegistrationComplete()
 
                     guard let data,
@@ -488,21 +538,19 @@ public final class AppPushService: NSObject {
                         log("/v1/subscriptions subscriptionId=\(sid)", level: .info)
                         setSubscriptionId(sid)              // persists + mirrors to App Group
                         firePushSubscriptionChange()
-                        // Now that a subscriptionId exists, pull the backend's tag and
-                        // alias sets into the local cache so getTags()/getAliases() read synchronously.
-                        refreshTagsIfReady(reason: .tagsFetched)
-                        refreshAliasesIfReady(reason: .aliasesFetched)
-
                         // Run any sync calls that raced this registration — e.g. a
                         // permission grant/denial, login()/logout(), a tag change, or
                         // a language override that fired before this POST returned —
                         // in the order they were queued.
-                        if !shared.pendingSubscriptionActions.isEmpty {
-                            let queued = shared.pendingSubscriptionActions
-                            shared.pendingSubscriptionActions.removeAll()
-                            log("flushing \(queued.count) queued subscription sync call(s)", level: .debug)
-                            queued.forEach { $0() }
+                        shared.isReplacingSubscription = false
+                        if replaceNow {
+                            deleteSubscriptionOnLogout()
+                            return
                         }
+                        // The registration carried the user too.
+                        shared.syncedExternalId = sentExternalId.map { (sid, $0) }
+                        resendUnsentUserData()
+                        drainPendingSubscriptionActions()
 
                         // Registering already counts as a session start (Session Tracking
                         // API contract) — adopt the sessionId returned alongside it.
@@ -511,13 +559,84 @@ public final class AppPushService: NSObject {
                         }
 
                         // IAM config and the subscription's tags come back with it (items 11, 13).
-                        applyIamResponse(json, source: "subscription response", tagEditsAtStart: tagEditsAtStart)
+                        applyIamResponse(json, source: "subscription response", tagEditsAtStart: tagEditsAtStart, externalIdAtStart: sentExternalId)
                     } else {
                         log("/v1/subscriptions 2xx but no subscriptionId in response", level: .warn)
                     }
                 }
             }
         }
+    }
+
+    /// Tries a failed registration again after 5, 15 and 45 s (or the server's `Retry-After`),
+    /// as on Android. After that, the next session or launch tries.
+    private static func retryRegistration(after retryAfter: TimeInterval?) {
+        guard shared.registrationRetries < registrationRetryDelays.count else {
+            log("/v1/subscriptions retries used up — next try on a new session.", level: .warn)
+            return
+        }
+        let delay = min(max(0, retryAfter ?? registrationRetryDelays[shared.registrationRetries]), maxRetryAfter)
+        shared.registrationRetries += 1
+        log("/v1/subscriptions retry \(shared.registrationRetries)/\(registrationRetryDelays.count) in \(delay)s", level: .info)
+        Task { @MainActor in
+            try? await Task.sleep(nanoseconds: UInt64(delay * 1_000_000_000))
+            registerSubscriptionIfReady(reason: .retry)
+        }
+    }
+
+    /// Sends the tags and aliases whose request failed, or that were added before `initialize()`.
+    internal static func resendUnsentUserData() {
+        if !shared.unsentTags.isEmpty { syncTagsIfReady(added: [:], reason: .retry) }
+        if !shared.unsentAliases.isEmpty { syncAliasesIfReady(added: [:], reason: .retry) }
+    }
+
+    private static func drainPendingSubscriptionActions() {
+        guard !shared.pendingSubscriptionActions.isEmpty else { return }
+        let queued = shared.pendingSubscriptionActions
+        shared.pendingSubscriptionActions.removeAll()
+        log("flushing \(queued.count) queued subscription sync call(s)", level: .debug)
+        queued.forEach { $0() }
+    }
+
+    /// Runs `action` on the next main-actor turn, once the subscription is ready and the device
+    /// online. Changes of the same kind made before then are covered by that one request, so
+    /// `action` must read the value it sends.
+    private static func syncOnce(_ kind: SyncKind, reason: AppsOnAirSyncReason, _ action: @escaping () -> Void) {
+        guard shared.isConfigured, shared.queuedSyncs.insert(kind).inserted else { return }
+        syncNextTurn(reason: reason) {
+            shared.queuedSyncs.remove(kind)
+            action()
+        }
+    }
+
+    private static func syncNextTurn(reason: AppsOnAirSyncReason, _ action: @escaping () -> Void) {
+        guard shared.isConfigured else { return }
+        DispatchQueue.main.async {
+            MainActor.assumeIsolated {
+                runOnceSubscriptionReady(reason: reason) { AppsOnAirNetworkMonitor.runWhenConnected { action() } }
+            }
+        }
+    }
+
+    /// `syncNextTurn` for what belongs to the user: one request at a time, in the order the calls
+    /// were made, and none for a user who logged out meanwhile. `send` must call `done` once.
+    private static func syncUserData(reason: AppsOnAirSyncReason, _ send: @escaping (_ done: @escaping () -> Void) -> Void) {
+        let generation = shared.userGeneration
+        syncNextTurn(reason: reason) {
+            shared.userDataQueue.append { done in
+                generation == shared.userGeneration ? send(done) : done()
+            }
+            sendNextUserData()
+        }
+    }
+
+    private static func sendNextUserData() {
+        guard !shared.userDataRequestInFlight, !shared.userDataQueue.isEmpty else { return }
+        shared.userDataRequestInFlight = true
+        shared.userDataQueue.removeFirst()({
+            shared.userDataRequestInFlight = false
+            sendNextUserData()
+        })
     }
 
     /// Run `action` now if a `subscriptionId` already exists; otherwise append it
@@ -527,8 +646,8 @@ public final class AppPushService: NSObject {
     /// sync orchestrator below.
     private static func runOnceSubscriptionReady(reason: AppsOnAirSyncReason, _ action: @escaping () -> Void) {
         guard shared.isConfigured else { return }
-        guard let sid = subscriptionId, !sid.isEmpty else {
-            print("[AppPushService] no subscriptionId yet — queued until registration completes (\(reason))")
+        guard !shared.isReplacingSubscription, let sid = subscriptionId, !sid.isEmpty else {
+            log("no subscriptionId yet — queued until registration completes (\(reason))")
             shared.pendingSubscriptionActions.append(action)
             return
         }
@@ -547,146 +666,125 @@ public final class AppPushService: NSObject {
     /// permission value is re-read inside the connectivity closure so a late send
     /// reflects reality.
     internal static func updateSubscriptionEnabledIfReady(reason: AppsOnAirSyncReason) {
-        runOnceSubscriptionReady(reason: reason) {
-            print("[AppPushService] subscription enabled sync ready (\(reason)) — waiting for connectivity")
-            AppsOnAirNetworkMonitor.runWhenConnected {
-                let enabled = Notifications.permission
-                print("[AppPushService] PATCH /v1/subscriptions enabled=\(enabled) (\(reason))")
-
-                AppsOnAirSubscriptionAPI.updateSubscription(enabled: enabled) { data, response, error in
-                    let status = (response as? HTTPURLResponse)?.statusCode ?? -1
-                    if let error {
-                        print("[AppPushService] PATCH /v1/subscriptions error (\(reason)): \(error.localizedDescription)")
-                        return
-                    }
-                    let bodyText = data.flatMap { String(data: $0, encoding: .utf8) } ?? ""
-                    print("[AppPushService] PATCH /v1/subscriptions HTTP \(status) (\(reason)): \(bodyText)")
-                }
+        syncOnce(.enabled, reason: reason) {
+            let enabled = Notifications.permission
+            log("PATCH /v1/subscriptions enabled=\(enabled) (\(reason))")
+            AppsOnAirSubscriptionAPI.updateSubscription(enabled: enabled) { _, response, error in
+                logOutcome("enabled PATCH", reason, response, error)
             }
         }
     }
 
-    /// PATCH the backend subscription with a rotated APNs push token so the
-    /// backend keeps sending to a live token.
-    ///
-    /// Called from `handleAPNsToken()` whenever the freshly received token differs
-    /// from the one already stored (iOS reissues tokens after restore-from-backup,
-    /// some OS upgrades, and app reinstalls). Same deferral as
-    /// `registerSubscriptionIfReady()`: the request is handed to
-    /// `AppsOnAirNetworkMonitor.runWhenConnected` and only leaves the device once
-    /// AppsOnAir_Core reports connectivity. No-ops before `initialize()` or while a
-    /// PATCH is already in flight. While there is no `subscriptionId` yet, the call
-    /// is queued and runs once `registerSubscriptionIfReady` assigns one — harmless
-    /// even though the POST that created it already carried this token. The token
-    /// is re-read inside the connectivity closure so a late send reflects the
-    /// newest value.
+    /// PATCH the backend subscription with a rotated APNs push token (iOS reissues tokens after
+    /// restore-from-backup, some OS upgrades, and app reinstalls), unless this launch's
+    /// registration already carried it. Before that registration has finished, it waits for it.
+    /// The token is read when the request leaves, so a late send has the newest one.
     internal static func updatePushTokenIfRotated(reason: AppsOnAirSyncReason) {
-        guard !shared.pushTokenUpdateInFlight else {
-            print("[AppPushService] token PATCH already in flight — skip (\(reason))")
+        guard shared.isConfigured else { return }
+        // This launch's registration has not finished: it carries the new token, or, if it left
+        // with the old one, this runs after it. Never next to it, where the old token could win.
+        guard shared.didRegisterSubscription else {
+            shared.pendingSubscriptionActions.append { updatePushTokenIfRotated(reason: reason) }
             return
         }
+        guard !shared.pushTokenUpdateInFlight else { return }  // it re-checks when it lands
         runOnceSubscriptionReady(reason: reason) {
-            guard !shared.pushTokenUpdateInFlight else { return }
-            print("[AppPushService] push token rotated (\(reason)) — waiting for connectivity")
             AppsOnAirNetworkMonitor.runWhenConnected {
-                guard !shared.pushTokenUpdateInFlight else { return }
+                let token = shared.storage.getApnsToken()
+                guard !shared.pushTokenUpdateInFlight, token != shared.syncedPushToken else { return }
                 shared.pushTokenUpdateInFlight = true
-                print("[AppPushService] PATCH /v1/subscriptions push_token (\(reason))")
-
-                AppsOnAirSubscriptionAPI.updatePushToken { data, response, error in
+                log("PATCH /v1/subscriptions push_token (\(reason))")
+                AppsOnAirSubscriptionAPI.updatePushToken { _, response, error in
                     shared.pushTokenUpdateInFlight = false
-                    let status = (response as? HTTPURLResponse)?.statusCode ?? -1
-                    if let error {
-                        print("[AppPushService] PATCH /v1/subscriptions push_token error (\(reason)): \(error.localizedDescription)")
-                        return
-                    }
-                    let bodyText = data.flatMap { String(data: $0, encoding: .utf8) } ?? ""
-                    print("[AppPushService] PATCH /v1/subscriptions push_token HTTP \(status) (\(reason)): \(bodyText)")
+                    if logOutcome("push_token PATCH", reason, response, error) { shared.syncedPushToken = token }
+                    // Rotated again while this one was on the wire.
+                    if shared.storage.getApnsToken() != token { updatePushTokenIfRotated(reason: reason) }
                 }
             }
         }
     }
 
-    /// PATCH the backend subscription's `external_id` so it matches the SDK's
-    /// current identified-user state — the value passed to `login(_:)`, or JSON
-    /// `null` after `logout()`.
-    ///
-    /// Same deferral as `updateSubscriptionEnabledIfReady()`: the request is handed
-    /// to `AppsOnAirNetworkMonitor.runWhenConnected` and only leaves the device
-    /// once AppsOnAir_Core reports connectivity. No-ops before `initialize()`.
-    /// While there is no `subscriptionId` yet, the call is queued and runs once
-    /// `registerSubscriptionIfReady` assigns one. The `externalId` is re-read
-    /// inside the connectivity closure so a late send reflects the most recent
-    /// `login()` / `logout()`.
+    /// PATCH the backend subscription's `external_id` with the user of the last `login(_:)`,
+    /// read when the request leaves. Skipped when the backend already accepted the same user for
+    /// this subscription in this launch, and after a `logout()`, which replaces the subscription.
     internal static func syncExternalIdIfReady(reason: AppsOnAirSyncReason) {
-        runOnceSubscriptionReady(reason: reason) {
-            print("[AppPushService] external_id sync ready (\(reason)) — waiting for connectivity")
-            AppsOnAirNetworkMonitor.runWhenConnected {
-                let externalId = shared.externalId
-                print("[AppPushService] PATCH /v1/subscriptions external_id=\(externalId ?? "null") (\(reason))")
-
-                AppsOnAirSubscriptionAPI.updateExternalId(externalId) { data, response, error in
-                    let status = (response as? HTTPURLResponse)?.statusCode ?? -1
-                    if let error {
-                        print("[AppPushService] PATCH /v1/subscriptions external_id error (\(reason)): \(error.localizedDescription)")
-                        return
-                    }
-                    let bodyText = data.flatMap { String(data: $0, encoding: .utf8) } ?? ""
-                    print("[AppPushService] PATCH /v1/subscriptions external_id HTTP \(status) (\(reason)): \(bodyText)")
+        guard shared.isConfigured, shared.queuedSyncs.insert(.externalId).inserted else { return }
+        syncUserData(reason: reason) { done in
+            shared.queuedSyncs.remove(.externalId)
+            guard let externalId = shared.externalId, let sid = subscriptionId else { done(); return }
+            if let synced = shared.syncedExternalId, synced == (sid, externalId) {
+                log("external_id already synced this launch — skip (\(reason))")
+                done()
+                return
+            }
+            // Unknown until the answer: a request that timed out may have arrived.
+            shared.syncedExternalId = nil
+            log("PATCH /v1/subscriptions external_id=\(externalId) (\(reason))")
+            AppsOnAirSubscriptionAPI.updateExternalId(externalId) { _, response, error in
+                if logOutcome("external_id PATCH", reason, response, error) {
+                    shared.syncedExternalId = (sid, externalId)
                 }
+                done()
             }
         }
     }
 
-    /// DELETE /v1/subscriptions/<id> to remove the backend subscription tied to
-    /// the now-logged-out user, then register a fresh, anonymous subscription in
-    /// its place — replaces the old logout flow of PATCHing `external_id` to
-    /// null on the existing subscription.
-    ///
-    /// Same deferral as the other `…IfReady` orchestrators: the request is
-    /// handed to `AppsOnAirNetworkMonitor.runWhenConnected` and only leaves the
-    /// device once AppsOnAir_Core reports connectivity. No-ops before
-    /// `initialize()`. While there is no `subscriptionId` yet, the call is queued
-    /// and runs once `registerSubscriptionIfReady` assigns one. On a 2xx response
-    /// the local subscriptionId (and its App Group mirror) is cleared and
-    /// `registerSubscriptionIfReady` is called again to POST a fresh subscription
-    /// for the device. A non-2xx response, or a transport error, leaves the
-    /// existing subscriptionId in place so nothing is lost.
+    /// DELETE /v1/subscriptions/<id> to remove the backend subscription tied to the now
+    /// logged-out user, then register a fresh, anonymous one in its place. Every sync made after
+    /// `logout()` waits for the new subscription. If the DELETE fails, the existing subscription
+    /// stays and the waiting syncs go to it.
     internal static func deleteSubscriptionOnLogout() {
-        runOnceSubscriptionReady(reason: .logout) {
-            guard let sid = subscriptionId, !sid.isEmpty else { return }
-            print("[AppPushService] subscription delete ready (logout) — waiting for connectivity")
-            AppsOnAirNetworkMonitor.runWhenConnected {
-                print("[AppPushService] DELETE /v1/subscriptions/\(sid) (logout)")
-
-                AppsOnAirSubscriptionAPI.deleteSubscription { data, response, error in
-                    let status = (response as? HTTPURLResponse)?.statusCode ?? -1
-                    if let error {
-                        print("[AppPushService] DELETE /v1/subscriptions error (logout): \(error.localizedDescription)")
-                        return
-                    }
-                    let bodyText = data.flatMap { String(data: $0, encoding: .utf8) } ?? ""
-                    print("[AppPushService] DELETE /v1/subscriptions HTTP \(status) (logout): \(bodyText)")
-
-                    guard (200..<300).contains(status) else {
-                        print("[AppPushService] DELETE /v1/subscriptions non-2xx — keeping existing subscriptionId")
-                        return
-                    }
-
-                    // Backend subscription is gone — drop the local id (and its App
-                    // Group mirror) and register a fresh, anonymous subscription.
-                    shared.storage.clearSubscriptionId()
-                    if let groupId = shared._appGroupId,
-                       let groupDefaults = UserDefaults(suiteName: groupId) {
-                        groupDefaults.removeObject(forKey: AppsOnAirStorageKeys.AppGroup.subscriptionId)
-                        groupDefaults.synchronize()
-                    }
-                    shared.storage.resetRegistrationRequired()
-                    shared.didRegisterSubscription = false
-                    registerSubscriptionIfReady(reason: .logout)
+        guard shared.isConfigured else { return }
+        // A registration on the wire may carry the user: replace its subscription after it.
+        if shared.subscriptionRequestInFlight {
+            shared.logoutAfterRegistration = true
+            shared.isReplacingSubscription = true
+            return
+        }
+        // Nothing registered yet (the registration to come is anonymous), or already on it.
+        guard let sid = subscriptionId, !sid.isEmpty, !shared.isReplacingSubscription else { return }
+        shared.isReplacingSubscription = true
+        AppsOnAirNetworkMonitor.runWhenConnected {
+            log("DELETE /v1/subscriptions/\(sid) (logout)")
+            AppsOnAirSubscriptionAPI.deleteSubscription { _, response, error in
+                guard logOutcome("subscription DELETE", .logout, response, error) else {
+                    log("Subscription not deleted — keeping the existing one.", level: .error)
+                    shared.isReplacingSubscription = false
+                    drainPendingSubscriptionActions()
+                    return
                 }
+
+                // Backend subscription is gone — drop the local id (and its App
+                // Group mirror) and register a fresh, anonymous subscription.
+                shared.storage.clearSubscriptionId()
+                if let groupId = shared._appGroupId,
+                   let groupDefaults = UserDefaults(suiteName: groupId) {
+                    groupDefaults.removeObject(forKey: AppsOnAirStorageKeys.AppGroup.subscriptionId)
+                    groupDefaults.synchronize()
+                }
+                // Its session went with it.
+                shared.storage.clearSession()
+                shared.storage.resetRegistrationRequired()
+                shared.didRegisterSubscription = false
+                registerSubscriptionIfReady(reason: .logout)
             }
         }
+    }
+
+    /// Logs how a sync request ended. True for a 2xx.
+    @discardableResult
+    private static func logOutcome(_ what: String, _ reason: AppsOnAirSyncReason, _ response: URLResponse?, _ error: Error?) -> Bool {
+        let status = (response as? HTTPURLResponse)?.statusCode ?? -1
+        let isSuccess = error == nil && (200..<300).contains(status)
+        log("\(what) \(error.map { "error: \($0.localizedDescription)" } ?? "HTTP \(status)") (\(reason))",
+            level: isSuccess ? .debug : .error)
+        return isSuccess
+    }
+
+    /// Offline, a timeout or a server error: worth sending again. Not a request the server refused.
+    private static func mayRetry(_ response: URLResponse?, _ error: Error?) -> Bool {
+        guard error == nil, let status = (response as? HTTPURLResponse)?.statusCode else { return true }
+        return status == 408 || status == 429 || status >= 500
     }
 
     /// POST /v1/subscriptions/<id>/opt-in or …/opt-out so the backend
@@ -701,22 +799,11 @@ public final class AppPushService: NSObject {
     /// re-read inside the connectivity closure so a rapid `optOut()` / `optIn()`
     /// toggle only sends the final state.
     internal static func syncOptInStateIfReady(reason: AppsOnAirSyncReason) {
-        runOnceSubscriptionReady(reason: reason) {
-            guard let sid = subscriptionId, !sid.isEmpty else { return }
-            print("[AppPushService] opt-in state sync ready (\(reason)) — waiting for connectivity")
-            AppsOnAirNetworkMonitor.runWhenConnected {
-                let optedOut = shared.isOptedOut
-                print("[AppPushService] POST /v1/subscriptions/\(sid)/\(optedOut ? "opt-out" : "opt-in") (\(reason))")
-
-                AppsOnAirSubscriptionAPI.updateOptInState(optedOut: optedOut) { data, response, error in
-                    let status = (response as? HTTPURLResponse)?.statusCode ?? -1
-                    if let error {
-                        print("[AppPushService] opt-in state POST error (\(reason)): \(error.localizedDescription)")
-                        return
-                    }
-                    let bodyText = data.flatMap { String(data: $0, encoding: .utf8) } ?? ""
-                    print("[AppPushService] opt-in state POST HTTP \(status) (\(reason)): \(bodyText)")
-                }
+        syncOnce(.optIn, reason: reason) {
+            let optedOut = shared.isOptedOut
+            log("POST /v1/subscriptions \(optedOut ? "opt-out" : "opt-in") (\(reason))")
+            AppsOnAirSubscriptionAPI.updateOptInState(optedOut: optedOut) { _, response, error in
+                logOutcome("opt-in state POST", reason, response, error)
             }
         }
     }
@@ -732,57 +819,52 @@ public final class AppPushService: NSObject {
     /// inside the connectivity closure so a rapid sequence of `setLanguage()`
     /// calls only sends the final value.
     internal static func syncLanguageIfReady(reason: AppsOnAirSyncReason) {
-        runOnceSubscriptionReady(reason: reason) {
-            guard let sid = subscriptionId, !sid.isEmpty else { return }
-            print("[AppPushService] language sync ready (\(reason)) — waiting for connectivity")
-            AppsOnAirNetworkMonitor.runWhenConnected {
-                let language = shared.language
-                print("[AppPushService] PATCH /v1/subscriptions/\(sid)/language language=\(language) (\(reason))")
-
-                AppsOnAirSubscriptionAPI.updateLanguage(language) { data, response, error in
-                    let status = (response as? HTTPURLResponse)?.statusCode ?? -1
-                    if let error {
-                        print("[AppPushService] language PATCH error (\(reason)): \(error.localizedDescription)")
-                        return
-                    }
-                    let bodyText = data.flatMap { String(data: $0, encoding: .utf8) } ?? ""
-                    print("[AppPushService] language PATCH HTTP \(status) (\(reason)): \(bodyText)")
-                }
+        syncOnce(.language, reason: reason) {
+            let language = shared.language
+            log("PATCH /v1/subscriptions language=\(language) (\(reason))")
+            AppsOnAirSubscriptionAPI.updateLanguage(language) { _, response, error in
+                logOutcome("language PATCH", reason, response, error)
             }
         }
     }
 
-    /// POST /v1/subscriptions/<id>/tags so the backend subscription's tags match
-    /// the SDK's local set after `User.addTag()` / `User.addTags()`.
-    ///
-    /// Same deferral as `syncOptInStateIfReady()`: the request is handed to
-    /// `AppsOnAirNetworkMonitor.runWhenConnected` and only leaves the device once
-    /// AppsOnAir_Core reports connectivity. No-ops before `initialize()`. While
-    /// there is no `subscriptionId` yet, the call is queued and runs once
-    /// `registerSubscriptionIfReady` assigns one. `shared.tags` is re-read inside
-    /// the connectivity closure so a late send carries every tag added while
-    /// offline.
-    internal static func syncTagsIfReady(reason: AppsOnAirSyncReason) {
-        runOnceSubscriptionReady(reason: reason) {
-            guard let sid = subscriptionId, !sid.isEmpty else { return }
-            print("[AppPushService] tags sync ready (\(reason)) — waiting for connectivity")
-            AppsOnAirNetworkMonitor.runWhenConnected {
-                let tags = shared.tags
-                guard !tags.isEmpty else {
-                    print("[AppPushService] no tags to sync (\(reason))")
-                    return
-                }
-                print("[AppPushService] POST /v1/subscriptions/\(sid)/tags \(tags) (\(reason))")
-
-                AppsOnAirSubscriptionAPI.updateTags(tags) { data, response, error in
-                    let status = (response as? HTTPURLResponse)?.statusCode ?? -1
-                    if let error {
-                        print("[AppPushService] tags POST error (\(reason)): \(error.localizedDescription)")
-                        return
+    /// POST /v1/subscriptions/<id>/tags with the tags `User.addTag()` / `User.addTags()` added.
+    /// Tags added before the request leaves share it: a loop of `addTag()`, or everything added
+    /// while offline or not yet registered, is one POST.
+    internal static func syncTagsIfReady(added: [String: String], reason: AppsOnAirSyncReason) {
+        // Before initialize(): sent once registered.
+        guard shared.isConfigured else { shared.unsentTags.merge(added) { $1 }; return }
+        if let batch = shared.tagBatch {
+            batch.values.merge(added) { $1 }
+            return
+        }
+        let batch = KeyValueBatch()
+        batch.values = shared.unsentTags.merging(added) { $1 }
+        shared.unsentTags = [:]
+        guard !batch.values.isEmpty else { return }
+        shared.tagBatch = batch
+        shared.pendingTagRequests += 1
+        let generation = shared.userGeneration
+        syncUserData(reason: reason) { done in
+            if shared.tagBatch === batch { shared.tagBatch = nil }
+            let values = batch.values
+            guard !values.isEmpty else {
+                shared.pendingTagRequests -= 1
+                done()
+                return
+            }
+            log("POST /v1/subscriptions tags \(values.keys.sorted()) (\(reason))")
+            AppsOnAirSubscriptionAPI.updateTags(values) { _, response, error in
+                let isSuccess = logOutcome("tags POST", reason, response, error)
+                if generation == shared.userGeneration {
+                    shared.pendingTagRequests -= 1
+                    if !isSuccess, mayRetry(response, error) {
+                        // Not what was changed or removed since.
+                        let still = values.filter { shared.tags[$0.key] == $0.value }
+                        shared.unsentTags.merge(still) { current, _ in current }
                     }
-                    let bodyText = data.flatMap { String(data: $0, encoding: .utf8) } ?? ""
-                    print("[AppPushService] tags POST HTTP \(status) (\(reason)): \(bodyText)")
                 }
+                done()
             }
         }
     }
@@ -800,22 +882,21 @@ public final class AppPushService: NSObject {
     /// `shared.tags`, so they cannot be re-derived inside the closure.
     internal static func syncTagRemovalIfReady(keys: [String], reason: AppsOnAirSyncReason) {
         let keys = keys.filter { !$0.isEmpty }
-        guard !keys.isEmpty else { return }
-        runOnceSubscriptionReady(reason: reason) {
-            guard let sid = subscriptionId, !sid.isEmpty else { return }
-            print("[AppPushService] tags/remove sync ready (\(reason)) — waiting for connectivity")
-            AppsOnAirNetworkMonitor.runWhenConnected {
-                print("[AppPushService] POST /v1/subscriptions/\(sid)/tags/remove \(keys) (\(reason))")
-
-                AppsOnAirSubscriptionAPI.removeTags(keys) { data, response, error in
-                    let status = (response as? HTTPURLResponse)?.statusCode ?? -1
-                    if let error {
-                        print("[AppPushService] tags/remove POST error (\(reason)): \(error.localizedDescription)")
-                        return
-                    }
-                    let bodyText = data.flatMap { String(data: $0, encoding: .utf8) } ?? ""
-                    print("[AppPushService] tags/remove POST HTTP \(status) (\(reason)): \(bodyText)")
-                }
+        for key in keys {
+            shared.unsentTags[key] = nil
+            shared.tagBatch?.values[key] = nil
+        }
+        guard shared.isConfigured, !keys.isEmpty else { return }
+        // A tag added after this one belongs in a request after the removal.
+        shared.tagBatch = nil
+        shared.pendingTagRequests += 1
+        let generation = shared.userGeneration
+        syncUserData(reason: reason) { done in
+            log("POST /v1/subscriptions tags/remove \(keys) (\(reason))")
+            AppsOnAirSubscriptionAPI.removeTags(keys) { _, response, error in
+                logOutcome("tags/remove POST", reason, response, error)
+                if generation == shared.userGeneration { shared.pendingTagRequests -= 1 }
+                done()
             }
         }
     }
@@ -830,55 +911,48 @@ public final class AppPushService: NSObject {
     /// there is no `subscriptionId` yet, the call is queued and runs once
     /// `registerSubscriptionIfReady` assigns one.
     internal static func syncEmailIfReady(email: String?, reason: AppsOnAirSyncReason) {
-        runOnceSubscriptionReady(reason: reason) {
-            guard let sid = subscriptionId, !sid.isEmpty else { return }
-            print("[AppPushService] email sync ready (\(reason)) — waiting for connectivity")
-            AppsOnAirNetworkMonitor.runWhenConnected {
-                print("[AppPushService] PATCH /v1/subscriptions/\(sid) email=\(email ?? "null") (\(reason))")
-
-                AppsOnAirSubscriptionAPI.updateEmail(email) { data, response, error in
-                    let status = (response as? HTTPURLResponse)?.statusCode ?? -1
-                    if let error {
-                        print("[AppPushService] email PATCH error (\(reason)): \(error.localizedDescription)")
-                        return
-                    }
-                    let bodyText = data.flatMap { String(data: $0, encoding: .utf8) } ?? ""
-                    print("[AppPushService] email PATCH HTTP \(status) (\(reason)): \(bodyText)")
-                }
+        syncUserData(reason: reason) { done in
+            log("PATCH /v1/subscriptions email \(email == nil ? "cleared" : "set") (\(reason))")
+            AppsOnAirSubscriptionAPI.updateEmail(email) { _, response, error in
+                logOutcome("email PATCH", reason, response, error)
+                done()
             }
         }
     }
 
-    /// POST /v1/subscriptions/<id>/alias so the backend subscription's alias map
-    /// matches the SDK's local set after `User.addAlias()` / `User.addAliases()`.
-    ///
-    /// Same deferral as `syncTagsIfReady()`: the request is handed to
-    /// `AppsOnAirNetworkMonitor.runWhenConnected` and only leaves the device once
-    /// AppsOnAir_Core reports connectivity. No-ops before `initialize()`. While
-    /// there is no `subscriptionId` yet, the call is queued and runs once
-    /// `registerSubscriptionIfReady` assigns one. `shared.aliases` is re-read inside
-    /// the connectivity closure so a late send carries every alias added while offline.
-    internal static func syncAliasesIfReady(reason: AppsOnAirSyncReason) {
-        runOnceSubscriptionReady(reason: reason) {
-            guard let sid = subscriptionId, !sid.isEmpty else { return }
-            print("[AppPushService] alias sync ready (\(reason)) — waiting for connectivity")
-            AppsOnAirNetworkMonitor.runWhenConnected {
-                let aliases = shared.aliases
-                guard !aliases.isEmpty else {
-                    print("[AppPushService] no aliases to sync (\(reason))")
-                    return
-                }
-                print("[AppPushService] POST /v1/subscriptions/\(sid)/alias \(aliases) (\(reason))")
-
-                AppsOnAirSubscriptionAPI.updateAliases(aliases) { data, response, error in
-                    let status = (response as? HTTPURLResponse)?.statusCode ?? -1
-                    if let error {
-                        print("[AppPushService] alias POST error (\(reason)): \(error.localizedDescription)")
-                        return
+    /// POST /v1/subscriptions/<id>/alias with the aliases `User.addAlias()` / `User.addAliases()`
+    /// added, batched like `syncTagsIfReady()`.
+    internal static func syncAliasesIfReady(added: [String: String], reason: AppsOnAirSyncReason) {
+        // Before initialize(): sent once registered.
+        guard shared.isConfigured else { shared.unsentAliases.merge(added) { $1 }; return }
+        if let batch = shared.aliasBatch {
+            batch.values.merge(added) { $1 }
+            return
+        }
+        let batch = KeyValueBatch()
+        batch.values = shared.unsentAliases.merging(added) { $1 }
+        shared.unsentAliases = [:]
+        guard !batch.values.isEmpty else { return }
+        shared.aliasBatch = batch
+        let generation = shared.userGeneration
+        syncUserData(reason: reason) { done in
+            if shared.aliasBatch === batch { shared.aliasBatch = nil }
+            let values = batch.values
+            guard !values.isEmpty else {
+                done()
+                return
+            }
+            log("POST /v1/subscriptions alias \(values.keys.sorted()) (\(reason))")
+            AppsOnAirSubscriptionAPI.updateAliases(values) { _, response, error in
+                let isSuccess = logOutcome("alias POST", reason, response, error)
+                if generation == shared.userGeneration {
+                    if !isSuccess, mayRetry(response, error) {
+                        // Not what was changed or removed since.
+                        let still = values.filter { shared.aliases[$0.key] == $0.value }
+                        shared.unsentAliases.merge(still) { current, _ in current }
                     }
-                    let bodyText = data.flatMap { String(data: $0, encoding: .utf8) } ?? ""
-                    print("[AppPushService] alias POST HTTP \(status) (\(reason)): \(bodyText)")
                 }
+                done()
             }
         }
     }
@@ -896,67 +970,17 @@ public final class AppPushService: NSObject {
     /// `shared.aliases`, so they cannot be re-derived inside the closure.
     internal static func syncAliasRemovalIfReady(labels: [String], reason: AppsOnAirSyncReason) {
         let labels = labels.filter { !$0.isEmpty }
-        guard !labels.isEmpty else { return }
-        runOnceSubscriptionReady(reason: reason) {
-            guard let sid = subscriptionId, !sid.isEmpty else { return }
-            print("[AppPushService] alias/remove sync ready (\(reason)) — waiting for connectivity")
-            AppsOnAirNetworkMonitor.runWhenConnected {
-                print("[AppPushService] POST /v1/subscriptions/\(sid)/alias/remove \(labels) (\(reason))")
-
-                AppsOnAirSubscriptionAPI.removeAliases(labels) { data, response, error in
-                    let status = (response as? HTTPURLResponse)?.statusCode ?? -1
-                    if let error {
-                        print("[AppPushService] alias/remove POST error (\(reason)): \(error.localizedDescription)")
-                        return
-                    }
-                    let bodyText = data.flatMap { String(data: $0, encoding: .utf8) } ?? ""
-                    print("[AppPushService] alias/remove POST HTTP \(status) (\(reason)): \(bodyText)")
-                }
-            }
+        for label in labels {
+            shared.unsentAliases[label] = nil
+            shared.aliasBatch?.values[label] = nil
         }
-    }
-
-    /// GET /v1/subscriptions/<id>/alias and refresh the local alias cache
-    /// (`shared.aliases`, persisted to UserDefaults) from the backend response.
-    ///
-    /// Mirrors `refreshTagsIfReady` exactly — same deferral, same connectivity gate,
-    /// same pending-action queue behaviour. `completion` (main actor) receives the
-    /// freshly parsed alias map on success, or the unchanged local cache when the
-    /// request could not be sent, errored, returned non-2xx, or had an unparseable body.
-    internal static func refreshAliasesIfReady(
-        reason: AppsOnAirSyncReason,
-        completion: (@MainActor ([String: String]) -> Void)? = nil
-    ) {
-        guard shared.isConfigured else { completion?(shared.aliases); return }
-        runOnceSubscriptionReady(reason: reason) {
-            guard let sid = subscriptionId, !sid.isEmpty else { completion?(shared.aliases); return }
-            print("[AppPushService] alias refresh ready (\(reason)) — waiting for connectivity")
-            AppsOnAirNetworkMonitor.runWhenConnected {
-                print("[AppPushService] GET /v1/subscriptions/\(sid)/alias (\(reason))")
-
-                AppsOnAirSubscriptionAPI.fetchAliases { data, response, error in
-                    let status = (response as? HTTPURLResponse)?.statusCode ?? -1
-                    if let error {
-                        print("[AppPushService] alias GET error (\(reason)): \(error.localizedDescription)")
-                        completion?(shared.aliases)
-                        return
-                    }
-                    let bodyText = data.flatMap { String(data: $0, encoding: .utf8) } ?? ""
-                    print("[AppPushService] alias GET HTTP \(status) (\(reason)): \(bodyText)")
-
-                    guard (200..<300).contains(status),
-                          let remote = AppsOnAirSubscriptionAPI.parseAliasResponse(data) else {
-                        completion?(shared.aliases)
-                        return
-                    }
-
-                    shared.aliases = remote
-                    if let encoded = try? JSONEncoder().encode(remote) {
-                        UserDefaults.standard.set(encoded, forKey: "com.appsonair.push.aliases")
-                    }
-                    print("[AppPushService] local alias cache refreshed from backend (\(remote.count) alias(es))")
-                    completion?(remote)
-                }
+        guard shared.isConfigured, !labels.isEmpty else { return }
+        shared.aliasBatch = nil
+        syncUserData(reason: reason) { done in
+            log("POST /v1/subscriptions alias/remove \(labels) (\(reason))")
+            AppsOnAirSubscriptionAPI.removeAliases(labels) { _, response, error in
+                logOutcome("alias/remove POST", reason, response, error)
+                done()
             }
         }
     }
@@ -984,22 +1008,28 @@ public final class AppPushService: NSObject {
         guard shared.isConfigured else { completion?(shared.tags); return }
         runOnceSubscriptionReady(reason: reason) {
             guard let sid = subscriptionId, !sid.isEmpty else { completion?(shared.tags); return }
-            print("[AppPushService] tags refresh ready (\(reason)) — waiting for connectivity")
+            log("tags refresh ready (\(reason)) — waiting for connectivity")
             AppsOnAirNetworkMonitor.runWhenConnected {
-                print("[AppPushService] GET /v1/subscriptions/\(sid)/tags (\(reason))")
+                log("GET /v1/subscriptions/\(sid)/tags (\(reason))")
+                let tagEditsAtStart = shared.tagEdits
 
                 AppsOnAirSubscriptionAPI.fetchTags { data, response, error in
                     let status = (response as? HTTPURLResponse)?.statusCode ?? -1
                     if let error {
-                        print("[AppPushService] tags GET error (\(reason)): \(error.localizedDescription)")
+                        log("tags GET error (\(reason)): \(error.localizedDescription)")
                         completion?(shared.tags)
                         return
                     }
                     let bodyText = data.flatMap { String(data: $0, encoding: .utf8) } ?? ""
-                    print("[AppPushService] tags GET HTTP \(status) (\(reason)): \(bodyText)")
+                    log("tags GET HTTP \(status) (\(reason)): \(bodyText)")
 
                     guard (200..<300).contains(status),
                           let remote = AppsOnAirSubscriptionAPI.parseTagsResponse(data) else {
+                        completion?(shared.tags)
+                        return
+                    }
+                    // Edited since: the local tags are newer than this answer.
+                    guard shared.tagEdits == tagEditsAtStart, shared.pendingTagRequests == 0, shared.unsentTags.isEmpty else {
                         completion?(shared.tags)
                         return
                     }
@@ -1008,7 +1038,7 @@ public final class AppPushService: NSObject {
                     if let encoded = try? JSONEncoder().encode(remote) {
                         UserDefaults.standard.set(encoded, forKey: "com.appsonair.push.tags")
                     }
-                    print("[AppPushService] local tag cache refreshed from backend (\(remote.count) tag(s))")
+                    log("local tag cache refreshed from backend (\(remote.count) tag(s))")
                     completion?(remote)
                 }
             }
@@ -1071,18 +1101,16 @@ public final class AppPushService: NSObject {
             log("login() failed — externalId cannot be empty.", level: .error)
             return
         }
+        let someoneElseLeft = shared.externalId != nil && shared.externalId != externalId
         shared.externalId = externalId
         UserDefaults.standard.set(externalId, forKey: "com.appsonair.push.externalId")
+        if someoneElseLeft { IamRuntime.shared.onUserLeft() }
         log("User logged in. externalId=\(externalId)", level: .debug)
         let state = UserChangedState(current: UserState(externalId: externalId, appsOnAirId: deviceId))
         shared.userStateObservers.forEach { $0.onUserStateDidChange(state: state) }
         // Link the identified user on the backend subscription —
         // PATCH /v1/subscriptions/<id> { "external_id": <externalId> }, gated on connectivity.
         syncExternalIdIfReady(reason: .login)
-        // Refresh local tag and alias caches — the identified user may carry different
-        // sets than the anonymous device did.
-        refreshTagsIfReady(reason: .tagsFetched)
-        refreshAliasesIfReady(reason: .aliasesFetched)
     }
 
     /// Unlink this device from the identified user. Reverts to anonymous state.
@@ -1092,10 +1120,21 @@ public final class AppPushService: NSObject {
         shared.tags = [:]
         shared.aliases = [:]
         shared.emails = []
+        // Set for the user who just left, and not sent yet: drop it.
+        shared.userGeneration += 1
+        shared.tagEdits += 1
+        shared.pendingTagRequests = 0
+        shared.tagBatch = nil
+        shared.aliasBatch = nil
+        shared.unsentTags = [:]
+        shared.unsentAliases = [:]
+        shared.syncedExternalId = nil
+        shared.queuedSyncs.remove(.externalId)
         UserDefaults.standard.removeObject(forKey: "com.appsonair.push.externalId")
         UserDefaults.standard.removeObject(forKey: "com.appsonair.push.tags")
         UserDefaults.standard.removeObject(forKey: "com.appsonair.push.aliases")
         UserDefaults.standard.removeObject(forKey: "com.appsonair.push.emails")
+        IamRuntime.shared.onUserLeft()
         log("User logged out. Reverted to anonymous.", level: .debug)
         let state = UserChangedState(current: UserState(externalId: nil, appsOnAirId: deviceId))
         shared.userStateObservers.forEach { $0.onUserStateDidChange(state: state) }
@@ -1421,6 +1460,8 @@ public final class AppPushService: NSObject {
 
         guard let apsCategory = (userInfo["aps"] as? [AnyHashable: Any])?["category"] as? String,
               !apsCategory.isEmpty else {
+            // The Notification Service Extension already assigned a category: the buttons show.
+            guard content.categoryIdentifier.isEmpty else { return }
             log("'actions' present but 'aps.category' is missing on a foreground notification " +
                 "with no NSE to assign one — action buttons will not render. Either set " +
                 "aps.category, or add a Notification Service Extension (AppsOnAirPushServiceExt) " +
@@ -1452,6 +1493,9 @@ public final class AppPushService: NSObject {
     }
 
     public static func handleDidReceive(response: UNNotificationResponse) {
+        // Tapping a test preview's notification shows the preview; no push listeners or events.
+        if response.actionIdentifier == UNNotificationDefaultActionIdentifier,
+           IamRuntime.shared.handlePreviewPush(response.notification.request.content.userInfo) { return }
         let key = deliveryKey(for: response.notification) + "|" + response.actionIdentifier
         guard shared.handledResponses.insert(key).inserted else {
             log("Notification response already handled — skipping duplicate. id=\(response.notification.request.identifier)", level: .debug)
@@ -1686,8 +1730,10 @@ public final class AppPushService: NSObject {
     /// The IAM config and the tags in a subscription or session-start response (items 11–13).
     /// Tags: numbers and booleans become strings; the local cache is replaced unless the app
     /// edited tags while the request was in flight.
-    internal static func applyIamResponse(_ json: [String: Any], source: String, tagEditsAtStart: Int) {
-        if let body = IamJSON.from(json)?.object {
+    internal static func applyIamResponse(_ json: [String: Any], source: String, tagEditsAtStart: Int, externalIdAtStart: String?) {
+        if var body = IamJSON.from(json)?.object {
+            // Asked for a user who has left since: the messages picked for them are not for this one.
+            if externalIdAtStart != shared.externalId { body[IamSubscriptionConfig.keySpecificPeople] = nil }
             IamRuntime.shared.applyConfig(body, source: source)
         }
         guard let raw = json["tags"] else { return }
@@ -1695,8 +1741,8 @@ public final class AppPushService: NSObject {
             log("\(source): tags not an object — local tags kept.", level: .debug)
             return
         }
-        guard shared.tagEdits == tagEditsAtStart else {
-            log("\(source): tags changed locally during the request — local tags kept.", level: .debug)
+        guard shared.tagEdits == tagEditsAtStart, shared.pendingTagRequests == 0, shared.unsentTags.isEmpty else {
+            log("\(source): tags changed locally and not in this response — local tags kept.", level: .debug)
             return
         }
         shared.tags = remote

@@ -25,8 +25,11 @@ enum AppsOnAirNetworkMonitor {
     /// `core.isNetworkConnected` is `nil` until the first reachability callback —
     /// treated as "not connected" here.
     static var isConnected: Bool {
-        AppPushService.shared.core.isNetworkConnected == true
+        connectedForTests ?? (AppPushService.shared.core.isNetworkConnected == true)
     }
+
+    /// Tests only.
+    static var connectedForTests: Bool?
 
     /// Actions waiting for connectivity.
     private static var pending: [@MainActor () -> Void] = []

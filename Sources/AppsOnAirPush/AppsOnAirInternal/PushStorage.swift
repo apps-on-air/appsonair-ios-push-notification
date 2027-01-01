@@ -59,6 +59,14 @@ final class PushStorage {
 
     func clearSession() {
         UserDefaultsService.delete(key: "com.appsonair.push.sessionId")
+        endedSessionId = nil
+    }
+
+    /// The session the backend confirmed as ended, so the next launch or background does not
+    /// end it again.
+    var endedSessionId: String? {
+        get { UserDefaults.standard.string(forKey: "com.appsonair.push.endedSessionId") }
+        set { UserDefaults.standard.set(newValue, forKey: "com.appsonair.push.endedSessionId") }
     }
 
     // MARK: - Registration Required Flag

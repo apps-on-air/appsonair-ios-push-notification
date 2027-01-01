@@ -52,21 +52,8 @@ final class AppsOnAirSessionManager {
 
     private init() {}
 
-    // MARK: - Eye-catching milestone log
-    //
-    // Session start/end are the events worth spotting at a glance while
-    // scrolling a noisy console, so they get '='-ruled banners instead of a
-    // plain `AppPushService.log` line.
-    //   ============================================================
-    //   [SessionManager] ★ SESSION STARTED
-    //   sessionId=...
-    //   ============================================================
     private static func logMilestone(_ title: String, _ detail: String) {
-        let divider = String(repeating: "=", count: 60)
-        print(divider)
-        print("[SessionManager] ★ \(title)")
-        print(detail)
-        print(divider)
+        AppPushService.log("SessionManager: ★ \(title) \(detail)", level: .info)
     }
 
     // MARK: - Start
@@ -119,6 +106,11 @@ final class AppsOnAirSessionManager {
             completion()
             return
         }
+        guard staleSessionId != AppPushService.shared.storage.endedSessionId else {
+            // Ended when the app went to the background.
+            completion()
+            return
+        }
 
         AppPushService.log(
             "SessionManager: stale session \(staleSessionId) found on reopen — ending before register.",
@@ -134,6 +126,7 @@ final class AppsOnAirSessionManager {
             } else {
                 let bodyText = data.flatMap { String(data: $0, encoding: .utf8) } ?? ""
                 Self.logMilestone("STALE SESSION ENDED", "sessionId=\(staleSessionId) status=\(status) response=\(bodyText)")
+                if (200..<300).contains(status) { AppPushService.shared.storage.endedSessionId = staleSessionId }
             }
             completion()
         }
@@ -150,6 +143,8 @@ final class AppsOnAirSessionManager {
             AppPushService.log("SessionManager: no active session to end on background.", level: .debug)
             return
         }
+        // Still the last session, ended before: the new one never started (offline, say).
+        guard sessionId != AppPushService.shared.storage.endedSessionId else { return }
 
         backgroundTask = UIApplication.shared.beginBackgroundTask(withName: "AppsOnAirEndSession") { [weak self] in
             self?.finishBackgroundTask()
@@ -168,6 +163,10 @@ final class AppsOnAirSessionManager {
             } else {
                 let bodyText = data.flatMap { String(data: $0, encoding: .utf8) } ?? ""
                 Self.logMilestone("SESSION ENDED", "sessionId=\(sessionId) status=\(status) response=\(bodyText)")
+                // Back within the threshold already: the session goes on and is ended again later.
+                if (200..<300).contains(status), self?.backgroundedAt != nil {
+                    AppPushService.shared.storage.endedSessionId = sessionId
+                }
             }
             self?.finishBackgroundTask()
         }
@@ -200,6 +199,7 @@ final class AppsOnAirSessionManager {
 
         let elapsed = Date().timeIntervalSince(backgroundedAt)
         guard elapsed > foregroundThreshold else {
+            AppPushService.shared.storage.endedSessionId = nil  // the session goes on
             IamRuntime.shared.onForeground()
             AppPushService.log(
                 "SessionManager: foregrounded after \(Int(elapsed))s — reusing existing session.",
@@ -217,8 +217,15 @@ final class AppsOnAirSessionManager {
         IamRuntime.shared.onSessionStarted()
         IamRuntime.shared.onForeground()
 
+        // Not registered yet this launch: registering starts the session too.
+        guard AppPushService.shared.didRegisterSubscription || AppPushService.shared.storage.getApnsToken() == nil else {
+            AppPushService.registerSubscriptionIfReady(reason: .retry)
+            return
+        }
+
         AppsOnAirNetworkMonitor.runWhenConnected {
             let tagEditsAtStart = AppPushService.shared.tagEdits
+            let externalIdAtStart = AppPushService.shared.externalId
             AppsOnAirSessionAPI.startSession { data, response, error in
                 let status = (response as? HTTPURLResponse)?.statusCode ?? -1
                 if let error {
@@ -242,7 +249,9 @@ final class AppsOnAirSessionManager {
                 AppPushService.shared.storage.clearSession()
                 AppsOnAirSessionManager.shared.adopt(sessionId: sessionId)
                 // The session start response carries the IAM config and tags too (items 12, 13).
-                AppPushService.applyIamResponse(json, source: "session start response", tagEditsAtStart: tagEditsAtStart)
+                AppPushService.applyIamResponse(json, source: "session start response", tagEditsAtStart: tagEditsAtStart,
+                                                externalIdAtStart: externalIdAtStart)
+                AppPushService.resendUnsentUserData()
             }
         }
     }

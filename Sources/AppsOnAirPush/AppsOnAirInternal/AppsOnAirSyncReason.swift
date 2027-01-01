@@ -21,6 +21,9 @@ enum AppsOnAirSyncReason: CustomStringConvertible, Equatable {
     /// End of `initialize()` — the launch's first registration attempt.
     case initialize
 
+    /// A registration that failed is tried again.
+    case retry
+
     /// APNs delivered a device token (`handleAPNsToken`) — nudge the one-shot
     /// registration now that the token it was waiting on exists.
     case apnsToken
@@ -65,10 +68,6 @@ enum AppsOnAirSyncReason: CustomStringConvertible, Equatable {
     /// from the backend subscription's alias map.
     case aliasRemoved
 
-    /// `User.getAliases(_:)` — refresh the local alias cache from the backend
-    /// subscription.
-    case aliasesFetched
-
     /// `User.addEmail(_:)` / `User.removeEmail(_:)` — sync the current email list
     /// to the backend subscription.
     case emailUpdated
@@ -80,6 +79,7 @@ enum AppsOnAirSyncReason: CustomStringConvertible, Equatable {
     var description: String {
         switch self {
         case .initialize:       return "initialize"
+        case .retry:            return "retry"
         case .apnsToken:        return "apns-token"
         case .apnsTokenRotated: return "apns-token-rotated"
         case .login:            return "login"
@@ -92,7 +92,6 @@ enum AppsOnAirSyncReason: CustomStringConvertible, Equatable {
         case .languageSet:      return "languageSet"
         case .aliasAdded:       return "aliasAdded"
         case .aliasRemoved:     return "aliasRemoved"
-        case .aliasesFetched:   return "aliasesFetched"
         case .emailUpdated:     return "emailUpdated"
         case .permissionChanged(let granted):
             return "permission changed → \(granted)"

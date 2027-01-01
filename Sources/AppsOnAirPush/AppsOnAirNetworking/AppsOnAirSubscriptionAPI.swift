@@ -60,11 +60,6 @@ import AppsOnAir_AppPush_Shared
 //   Body (exact backend contract — identical to tags/remove POST):
 //     { "keys": [ <String>, … ] }   // one entry per alias key to remove
 //
-//   GET <EnvironmentConfig.subscriptionById><subscriptionId>/alias   (…/v1/subscriptions/<id>/alias)
-//   Sent on alias fetch to refresh the local alias cache from the backend.
-//   Headers: X-App-Id, X-SDK-Version, X-Platform (no Content-Type — no body)
-//   Body: none. Response parsed by `parseAliasResponse`.
-//
 //   POST <EnvironmentConfig.subscriptionById><subscriptionId>/opt-in    (…/v1/subscriptions/<id>/opt-in)
 //   POST <EnvironmentConfig.subscriptionById><subscriptionId>/opt-out   (…/v1/subscriptions/<id>/opt-out)
 //   Sent on User.pushSubscription.optIn() / optOut() to match the backend
@@ -117,19 +112,19 @@ enum AppsOnAirSubscriptionAPI {
         completion: @escaping @MainActor (Data?, URLResponse?, Error?) -> Void
     ) {
         guard let token = AppPushService.shared.storage.getApnsToken(), !token.isEmpty else {
-            print("[AppsOnAirSubscriptionAPI] no push token — request not sent")
+            AppPushService.log("SubscriptionAPI: no push token — request not sent")
             completion(nil, nil, nil)
             return
         }
         guard let url = URL(string: EnvironmentConfig.registerDevice) else {
-            print("[AppsOnAirSubscriptionAPI] invalid endpoint URL '\(EnvironmentConfig.registerDevice)'")
+            AppPushService.log("SubscriptionAPI: invalid endpoint URL '\(EnvironmentConfig.registerDevice)'")
             completion(nil, nil, nil)
             return
         }
 
         let body = subscriptionBody(pushToken: token)
         guard let httpBody = try? JSONSerialization.data(withJSONObject: body, options: [.sortedKeys]) else {
-            print("[AppsOnAirSubscriptionAPI] failed to serialize body")
+            AppPushService.log("SubscriptionAPI: failed to serialize body")
             completion(nil, nil, nil)
             return
         }
@@ -144,15 +139,15 @@ enum AppsOnAirSubscriptionAPI {
         request.setValue(AppsOnAirIamBridge.headerValue, forHTTPHeaderField: AppsOnAirIamBridge.headerName)
         request.httpBody = httpBody
 
-        print("[AppsOnAirSubscriptionAPI] → POST \(url.absoluteString)")
-        print("[AppsOnAirSubscriptionAPI]   X-App-Id=\(AppPushService.shared._appId) X-SDK-Version=\(AppsOnAirDeviceInfo.sdkVersion) X-Platform=ios")
-        print("[AppsOnAirSubscriptionAPI]   body=\(String(data: httpBody, encoding: .utf8) ?? "<non-utf8>")")
+        AppPushService.log("SubscriptionAPI: → POST \(url.absoluteString)")
+        AppPushService.log("SubscriptionAPI:   X-App-Id=\(AppPushService.shared._appId) X-SDK-Version=\(AppsOnAirDeviceInfo.sdkVersion) X-Platform=ios", level: .verbose)
+        AppPushService.log("SubscriptionAPI:   body=\(String(data: httpBody, encoding: .utf8) ?? "<non-utf8>")", level: .verbose)
 
         URLSession.shared.dataTask(with: request) { data, response, error in
             let status = (response as? HTTPURLResponse)?.statusCode ?? -1
             let text = data.flatMap { String(data: $0, encoding: .utf8) } ?? ""
-            print("[AppsOnAirSubscriptionAPI] ← HTTP \(status) error=\(error?.localizedDescription ?? "nil")")
-            print("[AppsOnAirSubscriptionAPI]   response=\(text)")
+            AppPushService.log("SubscriptionAPI: ← HTTP \(status) error=\(error?.localizedDescription ?? "nil")", level: (200..<300).contains(status) ? .debug : .error)
+            AppPushService.log("SubscriptionAPI:   response=\(text)", level: .verbose)
             Task { @MainActor in
                 completion(data, response, error)
             }
@@ -172,20 +167,20 @@ enum AppsOnAirSubscriptionAPI {
         completion: @escaping @MainActor (Data?, URLResponse?, Error?) -> Void
     ) {
         guard let subscriptionId = AppPushService.subscriptionId, !subscriptionId.isEmpty else {
-            print("[AppsOnAirSubscriptionAPI] no subscriptionId — PATCH not sent")
+            AppPushService.log("SubscriptionAPI: no subscriptionId — PATCH not sent")
             completion(nil, nil, nil)
             return
         }
         let endpoint = EnvironmentConfig.subscriptionById + subscriptionId
         guard let url = URL(string: endpoint) else {
-            print("[AppsOnAirSubscriptionAPI] invalid endpoint URL '\(endpoint)'")
+            AppPushService.log("SubscriptionAPI: invalid endpoint URL '\(endpoint)'")
             completion(nil, nil, nil)
             return
         }
 
         let body: [String: Any] = ["enabled": enabled]
         guard let httpBody = try? JSONSerialization.data(withJSONObject: body, options: [.sortedKeys]) else {
-            print("[AppsOnAirSubscriptionAPI] failed to serialize body")
+            AppPushService.log("SubscriptionAPI: failed to serialize body")
             completion(nil, nil, nil)
             return
         }
@@ -200,15 +195,15 @@ enum AppsOnAirSubscriptionAPI {
         request.setValue(AppsOnAirIamBridge.headerValue, forHTTPHeaderField: AppsOnAirIamBridge.headerName)
         request.httpBody = httpBody
 
-        print("[AppsOnAirSubscriptionAPI] → PATCH \(url.absoluteString)")
-        print("[AppsOnAirSubscriptionAPI]   X-App-Id=\(AppPushService.shared._appId) X-SDK-Version=\(AppsOnAirDeviceInfo.sdkVersion) X-Platform=ios")
-        print("[AppsOnAirSubscriptionAPI]   body=\(String(data: httpBody, encoding: .utf8) ?? "<non-utf8>")")
+        AppPushService.log("SubscriptionAPI: → PATCH \(url.absoluteString)")
+        AppPushService.log("SubscriptionAPI:   X-App-Id=\(AppPushService.shared._appId) X-SDK-Version=\(AppsOnAirDeviceInfo.sdkVersion) X-Platform=ios", level: .verbose)
+        AppPushService.log("SubscriptionAPI:   body=\(String(data: httpBody, encoding: .utf8) ?? "<non-utf8>")", level: .verbose)
 
         URLSession.shared.dataTask(with: request) { data, response, error in
             let status = (response as? HTTPURLResponse)?.statusCode ?? -1
             let text = data.flatMap { String(data: $0, encoding: .utf8) } ?? ""
-            print("[AppsOnAirSubscriptionAPI] ← HTTP \(status) error=\(error?.localizedDescription ?? "nil")")
-            print("[AppsOnAirSubscriptionAPI]   response=\(text)")
+            AppPushService.log("SubscriptionAPI: ← HTTP \(status) error=\(error?.localizedDescription ?? "nil")", level: (200..<300).contains(status) ? .debug : .error)
+            AppPushService.log("SubscriptionAPI:   response=\(text)", level: .verbose)
             Task { @MainActor in
                 completion(data, response, error)
             }
@@ -228,25 +223,25 @@ enum AppsOnAirSubscriptionAPI {
         completion: @escaping @MainActor (Data?, URLResponse?, Error?) -> Void
     ) {
         guard let token = AppPushService.shared.storage.getApnsToken(), !token.isEmpty else {
-            print("[AppsOnAirSubscriptionAPI] no push token — token PATCH not sent")
+            AppPushService.log("SubscriptionAPI: no push token — token PATCH not sent")
             completion(nil, nil, nil)
             return
         }
         guard let subscriptionId = AppPushService.subscriptionId, !subscriptionId.isEmpty else {
-            print("[AppsOnAirSubscriptionAPI] no subscriptionId — token PATCH not sent")
+            AppPushService.log("SubscriptionAPI: no subscriptionId — token PATCH not sent")
             completion(nil, nil, nil)
             return
         }
         let endpoint = EnvironmentConfig.subscriptionById + subscriptionId
         guard let url = URL(string: endpoint) else {
-            print("[AppsOnAirSubscriptionAPI] invalid endpoint URL '\(endpoint)'")
+            AppPushService.log("SubscriptionAPI: invalid endpoint URL '\(endpoint)'")
             completion(nil, nil, nil)
             return
         }
 
         let body = pushTokenBody(pushToken: token)
         guard let httpBody = try? JSONSerialization.data(withJSONObject: body, options: [.sortedKeys]) else {
-            print("[AppsOnAirSubscriptionAPI] failed to serialize body")
+            AppPushService.log("SubscriptionAPI: failed to serialize body")
             completion(nil, nil, nil)
             return
         }
@@ -261,15 +256,15 @@ enum AppsOnAirSubscriptionAPI {
         request.setValue(AppsOnAirIamBridge.headerValue, forHTTPHeaderField: AppsOnAirIamBridge.headerName)
         request.httpBody = httpBody
 
-        print("[AppsOnAirSubscriptionAPI] → PATCH \(url.absoluteString) (token rotation)")
-        print("[AppsOnAirSubscriptionAPI]   X-App-Id=\(AppPushService.shared._appId) X-SDK-Version=\(AppsOnAirDeviceInfo.sdkVersion) X-Platform=ios")
-        print("[AppsOnAirSubscriptionAPI]   body=\(String(data: httpBody, encoding: .utf8) ?? "<non-utf8>")")
+        AppPushService.log("SubscriptionAPI: → PATCH \(url.absoluteString) (token rotation)")
+        AppPushService.log("SubscriptionAPI:   X-App-Id=\(AppPushService.shared._appId) X-SDK-Version=\(AppsOnAirDeviceInfo.sdkVersion) X-Platform=ios", level: .verbose)
+        AppPushService.log("SubscriptionAPI:   body=\(String(data: httpBody, encoding: .utf8) ?? "<non-utf8>")", level: .verbose)
 
         URLSession.shared.dataTask(with: request) { data, response, error in
             let status = (response as? HTTPURLResponse)?.statusCode ?? -1
             let text = data.flatMap { String(data: $0, encoding: .utf8) } ?? ""
-            print("[AppsOnAirSubscriptionAPI] ← HTTP \(status) error=\(error?.localizedDescription ?? "nil")")
-            print("[AppsOnAirSubscriptionAPI]   response=\(text)")
+            AppPushService.log("SubscriptionAPI: ← HTTP \(status) error=\(error?.localizedDescription ?? "nil")", level: (200..<300).contains(status) ? .debug : .error)
+            AppPushService.log("SubscriptionAPI:   response=\(text)", level: .verbose)
             Task { @MainActor in
                 completion(data, response, error)
             }
@@ -290,20 +285,20 @@ enum AppsOnAirSubscriptionAPI {
         completion: @escaping @MainActor (Data?, URLResponse?, Error?) -> Void
     ) {
         guard let subscriptionId = AppPushService.subscriptionId, !subscriptionId.isEmpty else {
-            print("[AppsOnAirSubscriptionAPI] no subscriptionId — external_id PATCH not sent")
+            AppPushService.log("SubscriptionAPI: no subscriptionId — external_id PATCH not sent")
             completion(nil, nil, nil)
             return
         }
         let endpoint = EnvironmentConfig.subscriptionById + subscriptionId
         guard let url = URL(string: endpoint) else {
-            print("[AppsOnAirSubscriptionAPI] invalid endpoint URL '\(endpoint)'")
+            AppPushService.log("SubscriptionAPI: invalid endpoint URL '\(endpoint)'")
             completion(nil, nil, nil)
             return
         }
 
         let body: [String: Any] = ["external_id": externalId ?? NSNull()]
         guard let httpBody = try? JSONSerialization.data(withJSONObject: body, options: [.sortedKeys]) else {
-            print("[AppsOnAirSubscriptionAPI] failed to serialize body")
+            AppPushService.log("SubscriptionAPI: failed to serialize body")
             completion(nil, nil, nil)
             return
         }
@@ -318,15 +313,15 @@ enum AppsOnAirSubscriptionAPI {
         request.setValue(AppsOnAirIamBridge.headerValue, forHTTPHeaderField: AppsOnAirIamBridge.headerName)
         request.httpBody = httpBody
 
-        print("[AppsOnAirSubscriptionAPI] → PATCH \(url.absoluteString) (external_id)")
-        print("[AppsOnAirSubscriptionAPI]   X-App-Id=\(AppPushService.shared._appId) X-SDK-Version=\(AppsOnAirDeviceInfo.sdkVersion) X-Platform=ios")
-        print("[AppsOnAirSubscriptionAPI]   body=\(String(data: httpBody, encoding: .utf8) ?? "<non-utf8>")")
+        AppPushService.log("SubscriptionAPI: → PATCH \(url.absoluteString) (external_id)")
+        AppPushService.log("SubscriptionAPI:   X-App-Id=\(AppPushService.shared._appId) X-SDK-Version=\(AppsOnAirDeviceInfo.sdkVersion) X-Platform=ios", level: .verbose)
+        AppPushService.log("SubscriptionAPI:   body=\(String(data: httpBody, encoding: .utf8) ?? "<non-utf8>")", level: .verbose)
 
         URLSession.shared.dataTask(with: request) { data, response, error in
             let status = (response as? HTTPURLResponse)?.statusCode ?? -1
             let text = data.flatMap { String(data: $0, encoding: .utf8) } ?? ""
-            print("[AppsOnAirSubscriptionAPI] ← HTTP \(status) error=\(error?.localizedDescription ?? "nil")")
-            print("[AppsOnAirSubscriptionAPI]   response=\(text)")
+            AppPushService.log("SubscriptionAPI: ← HTTP \(status) error=\(error?.localizedDescription ?? "nil")", level: (200..<300).contains(status) ? .debug : .error)
+            AppPushService.log("SubscriptionAPI:   response=\(text)", level: .verbose)
             Task { @MainActor in
                 completion(data, response, error)
             }
@@ -347,14 +342,14 @@ enum AppsOnAirSubscriptionAPI {
         completion: @escaping @MainActor (Data?, URLResponse?, Error?) -> Void
     ) {
         guard let subscriptionId = AppPushService.subscriptionId, !subscriptionId.isEmpty else {
-            print("[AppsOnAirSubscriptionAPI] no subscriptionId — opt-in/opt-out not sent")
+            AppPushService.log("SubscriptionAPI: no subscriptionId — opt-in/opt-out not sent")
             completion(nil, nil, nil)
             return
         }
         let action = optedOut ? "opt-out" : "opt-in"
         let endpoint = EnvironmentConfig.subscriptionById + subscriptionId + "/" + action
         guard let url = URL(string: endpoint) else {
-            print("[AppsOnAirSubscriptionAPI] invalid endpoint URL '\(endpoint)'")
+            AppPushService.log("SubscriptionAPI: invalid endpoint URL '\(endpoint)'")
             completion(nil, nil, nil)
             return
         }
@@ -367,14 +362,14 @@ enum AppsOnAirSubscriptionAPI {
         request.setValue("ios",                          forHTTPHeaderField: "X-Platform")
         request.setValue(AppsOnAirIamBridge.headerValue, forHTTPHeaderField: AppsOnAirIamBridge.headerName)
 
-        print("[AppsOnAirSubscriptionAPI] → POST \(url.absoluteString) (\(action))")
-        print("[AppsOnAirSubscriptionAPI]   X-App-Id=\(AppPushService.shared._appId) X-SDK-Version=\(AppsOnAirDeviceInfo.sdkVersion) X-Platform=ios")
+        AppPushService.log("SubscriptionAPI: → POST \(url.absoluteString) (\(action))")
+        AppPushService.log("SubscriptionAPI:   X-App-Id=\(AppPushService.shared._appId) X-SDK-Version=\(AppsOnAirDeviceInfo.sdkVersion) X-Platform=ios", level: .verbose)
 
         URLSession.shared.dataTask(with: request) { data, response, error in
             let status = (response as? HTTPURLResponse)?.statusCode ?? -1
             let text = data.flatMap { String(data: $0, encoding: .utf8) } ?? ""
-            print("[AppsOnAirSubscriptionAPI] ← HTTP \(status) error=\(error?.localizedDescription ?? "nil")")
-            print("[AppsOnAirSubscriptionAPI]   response=\(text)")
+            AppPushService.log("SubscriptionAPI: ← HTTP \(status) error=\(error?.localizedDescription ?? "nil")", level: (200..<300).contains(status) ? .debug : .error)
+            AppPushService.log("SubscriptionAPI:   response=\(text)", level: .verbose)
             Task { @MainActor in
                 completion(data, response, error)
             }
@@ -394,25 +389,25 @@ enum AppsOnAirSubscriptionAPI {
         completion: @escaping @MainActor (Data?, URLResponse?, Error?) -> Void
     ) {
         guard let subscriptionId = AppPushService.subscriptionId, !subscriptionId.isEmpty else {
-            print("[AppsOnAirSubscriptionAPI] no subscriptionId — tags POST not sent")
+            AppPushService.log("SubscriptionAPI: no subscriptionId — tags POST not sent")
             completion(nil, nil, nil)
             return
         }
         guard !tags.isEmpty else {
-            print("[AppsOnAirSubscriptionAPI] no tags — tags POST not sent")
+            AppPushService.log("SubscriptionAPI: no tags — tags POST not sent")
             completion(nil, nil, nil)
             return
         }
         let endpoint = EnvironmentConfig.subscriptionById + subscriptionId + "/tags"
         guard let url = URL(string: endpoint) else {
-            print("[AppsOnAirSubscriptionAPI] invalid endpoint URL '\(endpoint)'")
+            AppPushService.log("SubscriptionAPI: invalid endpoint URL '\(endpoint)'")
             completion(nil, nil, nil)
             return
         }
 
         let body = tagsBody(tags: tags)
         guard let httpBody = try? JSONSerialization.data(withJSONObject: body, options: [.sortedKeys]) else {
-            print("[AppsOnAirSubscriptionAPI] failed to serialize body")
+            AppPushService.log("SubscriptionAPI: failed to serialize body")
             completion(nil, nil, nil)
             return
         }
@@ -427,15 +422,15 @@ enum AppsOnAirSubscriptionAPI {
         request.setValue(AppsOnAirIamBridge.headerValue, forHTTPHeaderField: AppsOnAirIamBridge.headerName)
         request.httpBody = httpBody
 
-        print("[AppsOnAirSubscriptionAPI] → POST \(url.absoluteString) (tags)")
-        print("[AppsOnAirSubscriptionAPI]   X-App-Id=\(AppPushService.shared._appId) X-SDK-Version=\(AppsOnAirDeviceInfo.sdkVersion) X-Platform=ios")
-        print("[AppsOnAirSubscriptionAPI]   body=\(String(data: httpBody, encoding: .utf8) ?? "<non-utf8>")")
+        AppPushService.log("SubscriptionAPI: → POST \(url.absoluteString) (tags)")
+        AppPushService.log("SubscriptionAPI:   X-App-Id=\(AppPushService.shared._appId) X-SDK-Version=\(AppsOnAirDeviceInfo.sdkVersion) X-Platform=ios", level: .verbose)
+        AppPushService.log("SubscriptionAPI:   body=\(String(data: httpBody, encoding: .utf8) ?? "<non-utf8>")", level: .verbose)
 
         URLSession.shared.dataTask(with: request) { data, response, error in
             let status = (response as? HTTPURLResponse)?.statusCode ?? -1
             let text = data.flatMap { String(data: $0, encoding: .utf8) } ?? ""
-            print("[AppsOnAirSubscriptionAPI] ← HTTP \(status) error=\(error?.localizedDescription ?? "nil")")
-            print("[AppsOnAirSubscriptionAPI]   response=\(text)")
+            AppPushService.log("SubscriptionAPI: ← HTTP \(status) error=\(error?.localizedDescription ?? "nil")", level: (200..<300).contains(status) ? .debug : .error)
+            AppPushService.log("SubscriptionAPI:   response=\(text)", level: .verbose)
             Task { @MainActor in
                 completion(data, response, error)
             }
@@ -454,25 +449,25 @@ enum AppsOnAirSubscriptionAPI {
         completion: @escaping @MainActor (Data?, URLResponse?, Error?) -> Void
     ) {
         guard let subscriptionId = AppPushService.subscriptionId, !subscriptionId.isEmpty else {
-            print("[AppsOnAirSubscriptionAPI] no subscriptionId — tags/remove POST not sent")
+            AppPushService.log("SubscriptionAPI: no subscriptionId — tags/remove POST not sent")
             completion(nil, nil, nil)
             return
         }
         guard !keys.isEmpty else {
-            print("[AppsOnAirSubscriptionAPI] no keys — tags/remove POST not sent")
+            AppPushService.log("SubscriptionAPI: no keys — tags/remove POST not sent")
             completion(nil, nil, nil)
             return
         }
         let endpoint = EnvironmentConfig.subscriptionById + subscriptionId + "/tags/remove"
         guard let url = URL(string: endpoint) else {
-            print("[AppsOnAirSubscriptionAPI] invalid endpoint URL '\(endpoint)'")
+            AppPushService.log("SubscriptionAPI: invalid endpoint URL '\(endpoint)'")
             completion(nil, nil, nil)
             return
         }
 
         let body = tagRemovalBody(keys: keys)
         guard let httpBody = try? JSONSerialization.data(withJSONObject: body, options: [.sortedKeys]) else {
-            print("[AppsOnAirSubscriptionAPI] failed to serialize body")
+            AppPushService.log("SubscriptionAPI: failed to serialize body")
             completion(nil, nil, nil)
             return
         }
@@ -487,15 +482,15 @@ enum AppsOnAirSubscriptionAPI {
         request.setValue(AppsOnAirIamBridge.headerValue, forHTTPHeaderField: AppsOnAirIamBridge.headerName)
         request.httpBody = httpBody
 
-        print("[AppsOnAirSubscriptionAPI] → POST \(url.absoluteString) (tags/remove)")
-        print("[AppsOnAirSubscriptionAPI]   X-App-Id=\(AppPushService.shared._appId) X-SDK-Version=\(AppsOnAirDeviceInfo.sdkVersion) X-Platform=ios")
-        print("[AppsOnAirSubscriptionAPI]   body=\(String(data: httpBody, encoding: .utf8) ?? "<non-utf8>")")
+        AppPushService.log("SubscriptionAPI: → POST \(url.absoluteString) (tags/remove)")
+        AppPushService.log("SubscriptionAPI:   X-App-Id=\(AppPushService.shared._appId) X-SDK-Version=\(AppsOnAirDeviceInfo.sdkVersion) X-Platform=ios", level: .verbose)
+        AppPushService.log("SubscriptionAPI:   body=\(String(data: httpBody, encoding: .utf8) ?? "<non-utf8>")", level: .verbose)
 
         URLSession.shared.dataTask(with: request) { data, response, error in
             let status = (response as? HTTPURLResponse)?.statusCode ?? -1
             let text = data.flatMap { String(data: $0, encoding: .utf8) } ?? ""
-            print("[AppsOnAirSubscriptionAPI] ← HTTP \(status) error=\(error?.localizedDescription ?? "nil")")
-            print("[AppsOnAirSubscriptionAPI]   response=\(text)")
+            AppPushService.log("SubscriptionAPI: ← HTTP \(status) error=\(error?.localizedDescription ?? "nil")", level: (200..<300).contains(status) ? .debug : .error)
+            AppPushService.log("SubscriptionAPI:   response=\(text)", level: .verbose)
             Task { @MainActor in
                 completion(data, response, error)
             }
@@ -513,13 +508,13 @@ enum AppsOnAirSubscriptionAPI {
         completion: @escaping @MainActor (Data?, URLResponse?, Error?) -> Void
     ) {
         guard let subscriptionId = AppPushService.subscriptionId, !subscriptionId.isEmpty else {
-            print("[AppsOnAirSubscriptionAPI] no subscriptionId — tags GET not sent")
+            AppPushService.log("SubscriptionAPI: no subscriptionId — tags GET not sent")
             completion(nil, nil, nil)
             return
         }
         let endpoint = EnvironmentConfig.subscriptionById + subscriptionId + "/tags"
         guard let url = URL(string: endpoint) else {
-            print("[AppsOnAirSubscriptionAPI] invalid endpoint URL '\(endpoint)'")
+            AppPushService.log("SubscriptionAPI: invalid endpoint URL '\(endpoint)'")
             completion(nil, nil, nil)
             return
         }
@@ -532,14 +527,14 @@ enum AppsOnAirSubscriptionAPI {
         request.setValue("ios",                          forHTTPHeaderField: "X-Platform")
         request.setValue(AppsOnAirIamBridge.headerValue, forHTTPHeaderField: AppsOnAirIamBridge.headerName)
 
-        print("[AppsOnAirSubscriptionAPI] → GET \(url.absoluteString) (tags)")
-        print("[AppsOnAirSubscriptionAPI]   X-App-Id=\(AppPushService.shared._appId) X-SDK-Version=\(AppsOnAirDeviceInfo.sdkVersion) X-Platform=ios")
+        AppPushService.log("SubscriptionAPI: → GET \(url.absoluteString) (tags)")
+        AppPushService.log("SubscriptionAPI:   X-App-Id=\(AppPushService.shared._appId) X-SDK-Version=\(AppsOnAirDeviceInfo.sdkVersion) X-Platform=ios", level: .verbose)
 
         URLSession.shared.dataTask(with: request) { data, response, error in
             let status = (response as? HTTPURLResponse)?.statusCode ?? -1
             let text = data.flatMap { String(data: $0, encoding: .utf8) } ?? ""
-            print("[AppsOnAirSubscriptionAPI] ← HTTP \(status) error=\(error?.localizedDescription ?? "nil")")
-            print("[AppsOnAirSubscriptionAPI]   response=\(text)")
+            AppPushService.log("SubscriptionAPI: ← HTTP \(status) error=\(error?.localizedDescription ?? "nil")", level: (200..<300).contains(status) ? .debug : .error)
+            AppPushService.log("SubscriptionAPI:   response=\(text)", level: .verbose)
             Task { @MainActor in
                 completion(data, response, error)
             }
@@ -558,25 +553,25 @@ enum AppsOnAirSubscriptionAPI {
         completion: @escaping @MainActor (Data?, URLResponse?, Error?) -> Void
     ) {
         guard let subscriptionId = AppPushService.subscriptionId, !subscriptionId.isEmpty else {
-            print("[AppsOnAirSubscriptionAPI] no subscriptionId — language PATCH not sent")
+            AppPushService.log("SubscriptionAPI: no subscriptionId — language PATCH not sent")
             completion(nil, nil, nil)
             return
         }
         guard !language.isEmpty else {
-            print("[AppsOnAirSubscriptionAPI] empty language — language PATCH not sent")
+            AppPushService.log("SubscriptionAPI: empty language — language PATCH not sent")
             completion(nil, nil, nil)
             return
         }
         let endpoint = EnvironmentConfig.subscriptionById + subscriptionId + "/language"
         guard let url = URL(string: endpoint) else {
-            print("[AppsOnAirSubscriptionAPI] invalid endpoint URL '\(endpoint)'")
+            AppPushService.log("SubscriptionAPI: invalid endpoint URL '\(endpoint)'")
             completion(nil, nil, nil)
             return
         }
 
         let body: [String: Any] = ["language": language]
         guard let httpBody = try? JSONSerialization.data(withJSONObject: body, options: [.sortedKeys]) else {
-            print("[AppsOnAirSubscriptionAPI] failed to serialize body")
+            AppPushService.log("SubscriptionAPI: failed to serialize body")
             completion(nil, nil, nil)
             return
         }
@@ -591,24 +586,21 @@ enum AppsOnAirSubscriptionAPI {
         request.setValue(AppsOnAirIamBridge.headerValue, forHTTPHeaderField: AppsOnAirIamBridge.headerName)
         request.httpBody = httpBody
 
-        print("[AppsOnAirSubscriptionAPI] → PATCH \(url.absoluteString) (language)")
-        print("[AppsOnAirSubscriptionAPI]   X-App-Id=\(AppPushService.shared._appId) X-SDK-Version=\(AppsOnAirDeviceInfo.sdkVersion) X-Platform=ios")
-        print("[AppsOnAirSubscriptionAPI]   body=\(String(data: httpBody, encoding: .utf8) ?? "<non-utf8>")")
+        AppPushService.log("SubscriptionAPI: → PATCH \(url.absoluteString) (language)")
+        AppPushService.log("SubscriptionAPI:   X-App-Id=\(AppPushService.shared._appId) X-SDK-Version=\(AppsOnAirDeviceInfo.sdkVersion) X-Platform=ios", level: .verbose)
+        AppPushService.log("SubscriptionAPI:   body=\(String(data: httpBody, encoding: .utf8) ?? "<non-utf8>")", level: .verbose)
 
         URLSession.shared.dataTask(with: request) { data, response, error in
             let status = (response as? HTTPURLResponse)?.statusCode ?? -1
             let text = data.flatMap { String(data: $0, encoding: .utf8) } ?? ""
-            print("[AppsOnAirSubscriptionAPI] ← HTTP \(status) error=\(error?.localizedDescription ?? "nil")")
-            print("[AppsOnAirSubscriptionAPI]   response=\(text)")
+            AppPushService.log("SubscriptionAPI: ← HTTP \(status) error=\(error?.localizedDescription ?? "nil")", level: (200..<300).contains(status) ? .debug : .error)
+            AppPushService.log("SubscriptionAPI:   response=\(text)", level: .verbose)
             Task { @MainActor in
                 completion(data, response, error)
             }
         }.resume()
     }
 
-    /// Send DELETE /v1/subscriptions/<subscriptionId> and return the raw result on
-    /// the main actor.
-    ///
     /// Fetch the server-authoritative opted-in state for this subscription.
     /// Hits `GET /v1/subscriptions/<subscriptionId>/opted-in` and returns the
     /// parsed `optedIn` bool on the main actor; falls back to the local cache on
@@ -644,22 +636,28 @@ enum AppsOnAirSubscriptionAPI {
                 Task { @MainActor in completion(localFallback) }
                 return
             }
-            var optedIn = localFallback
-            if let data, let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any] {
-                // camelCase per the contract; snake_case as a fallback (mirrors Android).
-                if let value = json["optedIn"] as? Bool { optedIn = value }
-                else if let value = json["opted_in"] as? Bool { optedIn = value }
-            } else {
-                AppPushService.log("Fetch opted-in — HTTP \(status) unreadable body. Returning local cache.", level: .error)
+            // camelCase per the contract; snake_case as a fallback (mirrors Android).
+            guard (200..<300).contains(status), let data,
+                  let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+                  let optedIn = (json["optedIn"] ?? json["opted_in"]) as? Bool else {
+                AppPushService.log("Fetch opted-in — HTTP \(status) without a usable answer. Returning local cache.", level: .error)
+                Task { @MainActor in completion(localFallback) }
+                return
             }
-            AppPushService.log("Opted-in fetched: \(optedIn).", level: .info)
             Task { @MainActor in
-                AppPushService.User.pushSubscription.replaceOptedIn(optedIn)
+                let subscription = AppPushService.User.pushSubscription
+                // optIn() / optOut() was called meanwhile: that is the newer answer.
+                guard subscription.optedIn == localFallback else { completion(subscription.optedIn); return }
+                AppPushService.log("Opted-in fetched: \(optedIn).", level: .info)
+                subscription.replaceOptedIn(optedIn)
                 completion(optedIn)
             }
         }.resume()
     }
 
+    /// Send DELETE /v1/subscriptions/<subscriptionId> and return the raw result on
+    /// the main actor.
+    ///
     /// Mirrors `updateOptInState` — this ONLY builds and sends the request. There
     /// is no request body, so no `Content-Type` header is set. When the request
     /// cannot be built (no `subscriptionId`, bad URL) the completion is called
@@ -668,13 +666,13 @@ enum AppsOnAirSubscriptionAPI {
         completion: @escaping @MainActor (Data?, URLResponse?, Error?) -> Void
     ) {
         guard let subscriptionId = AppPushService.subscriptionId, !subscriptionId.isEmpty else {
-            print("[AppsOnAirSubscriptionAPI] no subscriptionId — DELETE not sent")
+            AppPushService.log("SubscriptionAPI: no subscriptionId — DELETE not sent")
             completion(nil, nil, nil)
             return
         }
         let endpoint = EnvironmentConfig.subscriptionById + subscriptionId
         guard let url = URL(string: endpoint) else {
-            print("[AppsOnAirSubscriptionAPI] invalid endpoint URL '\(endpoint)'")
+            AppPushService.log("SubscriptionAPI: invalid endpoint URL '\(endpoint)'")
             completion(nil, nil, nil)
             return
         }
@@ -687,14 +685,14 @@ enum AppsOnAirSubscriptionAPI {
         request.setValue("ios",                          forHTTPHeaderField: "X-Platform")
         request.setValue(AppsOnAirIamBridge.headerValue, forHTTPHeaderField: AppsOnAirIamBridge.headerName)
 
-        print("[AppsOnAirSubscriptionAPI] → DELETE \(url.absoluteString)")
-        print("[AppsOnAirSubscriptionAPI]   X-App-Id=\(AppPushService.shared._appId) X-SDK-Version=\(AppsOnAirDeviceInfo.sdkVersion) X-Platform=ios")
+        AppPushService.log("SubscriptionAPI: → DELETE \(url.absoluteString)")
+        AppPushService.log("SubscriptionAPI:   X-App-Id=\(AppPushService.shared._appId) X-SDK-Version=\(AppsOnAirDeviceInfo.sdkVersion) X-Platform=ios", level: .verbose)
 
         URLSession.shared.dataTask(with: request) { data, response, error in
             let status = (response as? HTTPURLResponse)?.statusCode ?? -1
             let text = data.flatMap { String(data: $0, encoding: .utf8) } ?? ""
-            print("[AppsOnAirSubscriptionAPI] ← HTTP \(status) error=\(error?.localizedDescription ?? "nil")")
-            print("[AppsOnAirSubscriptionAPI]   response=\(text)")
+            AppPushService.log("SubscriptionAPI: ← HTTP \(status) error=\(error?.localizedDescription ?? "nil")", level: (200..<300).contains(status) ? .debug : .error)
+            AppPushService.log("SubscriptionAPI:   response=\(text)", level: .verbose)
             Task { @MainActor in
                 completion(data, response, error)
             }
@@ -713,13 +711,13 @@ enum AppsOnAirSubscriptionAPI {
         completion: @escaping @MainActor (Data?, URLResponse?, Error?) -> Void
     ) {
         guard let subscriptionId = AppPushService.subscriptionId, !subscriptionId.isEmpty else {
-            print("[AppsOnAirSubscriptionAPI] no subscriptionId — email PATCH not sent")
+            AppPushService.log("SubscriptionAPI: no subscriptionId — email PATCH not sent")
             completion(nil, nil, nil)
             return
         }
         let endpoint = EnvironmentConfig.subscriptionById + subscriptionId
         guard let url = URL(string: endpoint) else {
-            print("[AppsOnAirSubscriptionAPI] invalid endpoint URL '\(endpoint)'")
+            AppPushService.log("SubscriptionAPI: invalid endpoint URL '\(endpoint)'")
             completion(nil, nil, nil)
             return
         }
@@ -727,7 +725,7 @@ enum AppsOnAirSubscriptionAPI {
         let emailValue: Any = email ?? NSNull()
         let body: [String: Any] = ["email": emailValue]
         guard let httpBody = try? JSONSerialization.data(withJSONObject: body, options: [.sortedKeys]) else {
-            print("[AppsOnAirSubscriptionAPI] failed to serialize body")
+            AppPushService.log("SubscriptionAPI: failed to serialize body")
             completion(nil, nil, nil)
             return
         }
@@ -742,15 +740,15 @@ enum AppsOnAirSubscriptionAPI {
         request.setValue(AppsOnAirIamBridge.headerValue, forHTTPHeaderField: AppsOnAirIamBridge.headerName)
         request.httpBody = httpBody
 
-        print("[AppsOnAirSubscriptionAPI] → PATCH \(url.absoluteString) (email)")
-        print("[AppsOnAirSubscriptionAPI]   X-App-Id=\(AppPushService.shared._appId) X-SDK-Version=\(AppsOnAirDeviceInfo.sdkVersion) X-Platform=ios")
-        print("[AppsOnAirSubscriptionAPI]   body=\(String(data: httpBody, encoding: .utf8) ?? "<non-utf8>")")
+        AppPushService.log("SubscriptionAPI: → PATCH \(url.absoluteString) (email)")
+        AppPushService.log("SubscriptionAPI:   X-App-Id=\(AppPushService.shared._appId) X-SDK-Version=\(AppsOnAirDeviceInfo.sdkVersion) X-Platform=ios", level: .verbose)
+        AppPushService.log("SubscriptionAPI:   body=\(String(data: httpBody, encoding: .utf8) ?? "<non-utf8>")", level: .verbose)
 
         URLSession.shared.dataTask(with: request) { data, response, error in
             let status = (response as? HTTPURLResponse)?.statusCode ?? -1
             let text = data.flatMap { String(data: $0, encoding: .utf8) } ?? ""
-            print("[AppsOnAirSubscriptionAPI] ← HTTP \(status) error=\(error?.localizedDescription ?? "nil")")
-            print("[AppsOnAirSubscriptionAPI]   response=\(text)")
+            AppPushService.log("SubscriptionAPI: ← HTTP \(status) error=\(error?.localizedDescription ?? "nil")", level: (200..<300).contains(status) ? .debug : .error)
+            AppPushService.log("SubscriptionAPI:   response=\(text)", level: .verbose)
             Task { @MainActor in
                 completion(data, response, error)
             }
@@ -769,25 +767,25 @@ enum AppsOnAirSubscriptionAPI {
         completion: @escaping @MainActor (Data?, URLResponse?, Error?) -> Void
     ) {
         guard let subscriptionId = AppPushService.subscriptionId, !subscriptionId.isEmpty else {
-            print("[AppsOnAirSubscriptionAPI] no subscriptionId — alias POST not sent")
+            AppPushService.log("SubscriptionAPI: no subscriptionId — alias POST not sent")
             completion(nil, nil, nil)
             return
         }
         guard !aliases.isEmpty else {
-            print("[AppsOnAirSubscriptionAPI] no aliases — alias POST not sent")
+            AppPushService.log("SubscriptionAPI: no aliases — alias POST not sent")
             completion(nil, nil, nil)
             return
         }
         let endpoint = EnvironmentConfig.subscriptionById + subscriptionId + "/alias"
         guard let url = URL(string: endpoint) else {
-            print("[AppsOnAirSubscriptionAPI] invalid endpoint URL '\(endpoint)'")
+            AppPushService.log("SubscriptionAPI: invalid endpoint URL '\(endpoint)'")
             completion(nil, nil, nil)
             return
         }
 
         let body = aliasBody(aliases: aliases)
         guard let httpBody = try? JSONSerialization.data(withJSONObject: body, options: [.sortedKeys]) else {
-            print("[AppsOnAirSubscriptionAPI] failed to serialize body")
+            AppPushService.log("SubscriptionAPI: failed to serialize body")
             completion(nil, nil, nil)
             return
         }
@@ -802,15 +800,15 @@ enum AppsOnAirSubscriptionAPI {
         request.setValue(AppsOnAirIamBridge.headerValue, forHTTPHeaderField: AppsOnAirIamBridge.headerName)
         request.httpBody = httpBody
 
-        print("[AppsOnAirSubscriptionAPI] → POST \(url.absoluteString) (alias)")
-        print("[AppsOnAirSubscriptionAPI]   X-App-Id=\(AppPushService.shared._appId) X-SDK-Version=\(AppsOnAirDeviceInfo.sdkVersion) X-Platform=ios")
-        print("[AppsOnAirSubscriptionAPI]   body=\(String(data: httpBody, encoding: .utf8) ?? "<non-utf8>")")
+        AppPushService.log("SubscriptionAPI: → POST \(url.absoluteString) (alias)")
+        AppPushService.log("SubscriptionAPI:   X-App-Id=\(AppPushService.shared._appId) X-SDK-Version=\(AppsOnAirDeviceInfo.sdkVersion) X-Platform=ios", level: .verbose)
+        AppPushService.log("SubscriptionAPI:   body=\(String(data: httpBody, encoding: .utf8) ?? "<non-utf8>")", level: .verbose)
 
         URLSession.shared.dataTask(with: request) { data, response, error in
             let status = (response as? HTTPURLResponse)?.statusCode ?? -1
             let text = data.flatMap { String(data: $0, encoding: .utf8) } ?? ""
-            print("[AppsOnAirSubscriptionAPI] ← HTTP \(status) error=\(error?.localizedDescription ?? "nil")")
-            print("[AppsOnAirSubscriptionAPI]   response=\(text)")
+            AppPushService.log("SubscriptionAPI: ← HTTP \(status) error=\(error?.localizedDescription ?? "nil")", level: (200..<300).contains(status) ? .debug : .error)
+            AppPushService.log("SubscriptionAPI:   response=\(text)", level: .verbose)
             Task { @MainActor in
                 completion(data, response, error)
             }
@@ -829,25 +827,25 @@ enum AppsOnAirSubscriptionAPI {
         completion: @escaping @MainActor (Data?, URLResponse?, Error?) -> Void
     ) {
         guard let subscriptionId = AppPushService.subscriptionId, !subscriptionId.isEmpty else {
-            print("[AppsOnAirSubscriptionAPI] no subscriptionId — alias/remove POST not sent")
+            AppPushService.log("SubscriptionAPI: no subscriptionId — alias/remove POST not sent")
             completion(nil, nil, nil)
             return
         }
         guard !labels.isEmpty else {
-            print("[AppsOnAirSubscriptionAPI] no labels — alias/remove POST not sent")
+            AppPushService.log("SubscriptionAPI: no labels — alias/remove POST not sent")
             completion(nil, nil, nil)
             return
         }
         let endpoint = EnvironmentConfig.subscriptionById + subscriptionId + "/alias/remove"
         guard let url = URL(string: endpoint) else {
-            print("[AppsOnAirSubscriptionAPI] invalid endpoint URL '\(endpoint)'")
+            AppPushService.log("SubscriptionAPI: invalid endpoint URL '\(endpoint)'")
             completion(nil, nil, nil)
             return
         }
 
         let body = aliasRemovalBody(labels: labels)
         guard let httpBody = try? JSONSerialization.data(withJSONObject: body, options: [.sortedKeys]) else {
-            print("[AppsOnAirSubscriptionAPI] failed to serialize body")
+            AppPushService.log("SubscriptionAPI: failed to serialize body")
             completion(nil, nil, nil)
             return
         }
@@ -862,59 +860,15 @@ enum AppsOnAirSubscriptionAPI {
         request.setValue(AppsOnAirIamBridge.headerValue, forHTTPHeaderField: AppsOnAirIamBridge.headerName)
         request.httpBody = httpBody
 
-        print("[AppsOnAirSubscriptionAPI] → POST \(url.absoluteString) (alias/remove)")
-        print("[AppsOnAirSubscriptionAPI]   X-App-Id=\(AppPushService.shared._appId) X-SDK-Version=\(AppsOnAirDeviceInfo.sdkVersion) X-Platform=ios")
-        print("[AppsOnAirSubscriptionAPI]   body=\(String(data: httpBody, encoding: .utf8) ?? "<non-utf8>")")
+        AppPushService.log("SubscriptionAPI: → POST \(url.absoluteString) (alias/remove)")
+        AppPushService.log("SubscriptionAPI:   X-App-Id=\(AppPushService.shared._appId) X-SDK-Version=\(AppsOnAirDeviceInfo.sdkVersion) X-Platform=ios", level: .verbose)
+        AppPushService.log("SubscriptionAPI:   body=\(String(data: httpBody, encoding: .utf8) ?? "<non-utf8>")", level: .verbose)
 
         URLSession.shared.dataTask(with: request) { data, response, error in
             let status = (response as? HTTPURLResponse)?.statusCode ?? -1
             let text = data.flatMap { String(data: $0, encoding: .utf8) } ?? ""
-            print("[AppsOnAirSubscriptionAPI] ← HTTP \(status) error=\(error?.localizedDescription ?? "nil")")
-            print("[AppsOnAirSubscriptionAPI]   response=\(text)")
-            Task { @MainActor in
-                completion(data, response, error)
-            }
-        }.resume()
-    }
-
-    /// Send GET /v1/subscriptions/<subscriptionId>/alias and return the raw result
-    /// on the main actor.
-    ///
-    /// Mirrors `fetchTags` — this ONLY builds and sends the request. There is no
-    /// request body, so no `Content-Type` header is set. The caller parses the
-    /// response with `parseAliasResponse`. When the request cannot be built
-    /// (no `subscriptionId`, bad URL) the completion is called with all-nil.
-    static func fetchAliases(
-        completion: @escaping @MainActor (Data?, URLResponse?, Error?) -> Void
-    ) {
-        guard let subscriptionId = AppPushService.subscriptionId, !subscriptionId.isEmpty else {
-            print("[AppsOnAirSubscriptionAPI] no subscriptionId — alias GET not sent")
-            completion(nil, nil, nil)
-            return
-        }
-        let endpoint = EnvironmentConfig.subscriptionById + subscriptionId + "/alias"
-        guard let url = URL(string: endpoint) else {
-            print("[AppsOnAirSubscriptionAPI] invalid endpoint URL '\(endpoint)'")
-            completion(nil, nil, nil)
-            return
-        }
-
-        var request = URLRequest(url: url)
-        request.httpMethod = "GET"
-        request.timeoutInterval = 20
-        request.setValue(AppPushService.shared._appId,    forHTTPHeaderField: "X-App-Id")
-        request.setValue(AppsOnAirDeviceInfo.sdkVersion, forHTTPHeaderField: "X-SDK-Version")
-        request.setValue("ios",                          forHTTPHeaderField: "X-Platform")
-        request.setValue(AppsOnAirIamBridge.headerValue, forHTTPHeaderField: AppsOnAirIamBridge.headerName)
-
-        print("[AppsOnAirSubscriptionAPI] → GET \(url.absoluteString) (alias)")
-        print("[AppsOnAirSubscriptionAPI]   X-App-Id=\(AppPushService.shared._appId) X-SDK-Version=\(AppsOnAirDeviceInfo.sdkVersion) X-Platform=ios")
-
-        URLSession.shared.dataTask(with: request) { data, response, error in
-            let status = (response as? HTTPURLResponse)?.statusCode ?? -1
-            let text = data.flatMap { String(data: $0, encoding: .utf8) } ?? ""
-            print("[AppsOnAirSubscriptionAPI] ← HTTP \(status) error=\(error?.localizedDescription ?? "nil")")
-            print("[AppsOnAirSubscriptionAPI]   response=\(text)")
+            AppPushService.log("SubscriptionAPI: ← HTTP \(status) error=\(error?.localizedDescription ?? "nil")", level: (200..<300).contains(status) ? .debug : .error)
+            AppPushService.log("SubscriptionAPI:   response=\(text)", level: .verbose)
             Task { @MainActor in
                 completion(data, response, error)
             }
@@ -993,46 +947,6 @@ enum AppsOnAirSubscriptionAPI {
             // No "tags" key — treat the object itself as a flat key/value map,
             // dropping any obviously non-tag scalar metadata is not possible here
             // so callers should prefer the wrapped shapes above.
-            return fromMap(dict)
-        }
-        return nil
-    }
-
-    /// Turn a `GET …/alias` response body into a `[String: String]` map
-    /// (label → id).
-    ///
-    /// Tolerant of the same shapes as `parseTagsResponse` but with alias keys:
-    ///   • `{ "alias": [ { "label": "crm_id", "id": "123" }, … ] }`  (wrapped array)
-    ///   • `{ "alias": { "crm_id": "123", … } }`                     (wrapped map)
-    ///   • `[ { "label": "crm_id", "id": "123" }, … ]`               (bare array)
-    ///   • `{ "crm_id": "123", … }`                                   (flat map)
-    ///   • any of the above nested under a top-level `"data"` key
-    /// Returns `nil` only when the body is not JSON or matches none of these.
-    static func parseAliasResponse(_ data: Data?) -> [String: String]? {
-        guard let data, !data.isEmpty,
-              let root = try? JSONSerialization.jsonObject(with: data) else { return nil }
-
-        let payload: Any = (root as? [String: Any])?["data"] ?? root
-
-        func fromArray(_ array: [[String: Any]]) -> [String: String] {
-            var out: [String: String] = [:]
-            for entry in array {
-                guard let label = entry["label"] as? String else { continue }
-                out[label] = entry["id"].map { "\($0)" } ?? ""
-            }
-            return out
-        }
-
-        func fromMap(_ map: [String: Any]) -> [String: String] {
-            map.reduce(into: [:]) { $0[$1.key] = "\($1.value)" }
-        }
-
-        if let array = payload as? [[String: Any]] {
-            return fromArray(array)
-        }
-        if let dict = payload as? [String: Any] {
-            if let array = dict["alias"] as? [[String: Any]] { return fromArray(array) }
-            if let map = dict["alias"] as? [String: Any]     { return fromMap(map) }
             return fromMap(dict)
         }
         return nil

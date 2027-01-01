@@ -102,9 +102,9 @@ extension AppPushService {
             AppPushService.shared.tags[key] = value
             persistTags()
             AppPushService.log("Tag added: \(key)=\(value)", level: .debug)
-            // Sync the local tag set to the backend subscription —
-            // POST /v1/subscriptions/<id>/tags, gated on connectivity.
-            AppPushService.syncTagsIfReady(reason: .tagsAdded)
+            // POST /v1/subscriptions/<id>/tags, gated on connectivity. Tags added together
+            // leave in one request.
+            AppPushService.syncTagsIfReady(added: [key: value], reason: .tagsAdded)
         }
 
         /// Set multiple tags at once.
@@ -112,9 +112,9 @@ extension AppPushService {
             tags.forEach { AppPushService.shared.tags[$0.key] = $0.value }
             persistTags()
             AppPushService.log("Tags added: \(tags.keys.joined(separator: ", "))", level: .debug)
-            // Sync the local tag set to the backend subscription —
-            // POST /v1/subscriptions/<id>/tags, gated on connectivity.
-            AppPushService.syncTagsIfReady(reason: .tagsAdded)
+            // POST /v1/subscriptions/<id>/tags, gated on connectivity. Tags added together
+            // leave in one request.
+            AppPushService.syncTagsIfReady(added: tags, reason: .tagsAdded)
         }
 
         /// Remove a tag by key.
@@ -174,18 +174,18 @@ extension AppPushService {
             AppPushService.shared.aliases[label] = id
             persistAliases()
             AppPushService.log("Alias added: \(label)=\(id)", level: .debug)
-            // Sync the local alias map to the backend subscription —
-            // POST /v1/subscriptions/<id>/alias, gated on connectivity.
-            AppPushService.syncAliasesIfReady(reason: .aliasAdded)
+            // POST /v1/subscriptions/<id>/alias, gated on connectivity. Aliases added together
+            // leave in one request.
+            AppPushService.syncAliasesIfReady(added: [label: id], reason: .aliasAdded)
         }
 
         /// Add multiple aliases at once.
         public static func addAliases(_ aliases: [String: String]) {
             aliases.forEach { AppPushService.shared.aliases[$0.key] = $0.value }
             persistAliases()
-            // Sync the local alias map to the backend subscription —
-            // POST /v1/subscriptions/<id>/alias, gated on connectivity.
-            AppPushService.syncAliasesIfReady(reason: .aliasAdded)
+            // POST /v1/subscriptions/<id>/alias, gated on connectivity. Aliases added together
+            // leave in one request.
+            AppPushService.syncAliasesIfReady(added: aliases, reason: .aliasAdded)
         }
 
         /// Remove an alias by label.
