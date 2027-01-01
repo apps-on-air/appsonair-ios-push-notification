@@ -7,6 +7,8 @@ struct ContentView: View {
 
     @ObservedObject private var log = EventLog.main
 
+    @State private var stateLogged = false
+
     // Pre-filled with what the SDK already holds, so the fields show the current state.
     @State private var externalId = AppPushService.User.externalId ?? ""
     @State private var language = AppPushService.User.language
@@ -31,7 +33,7 @@ struct ContentView: View {
                     subscriptionSection
                     notificationsSection
                 }
-                LogPanel(log: log, height: 180)
+                LogPanel(log: log, height: 260)
             }
             .navigationTitle("AppsOnAir Push Example")
             .navigationBarTitleDisplayMode(.inline)
@@ -40,7 +42,8 @@ struct ContentView: View {
     }
 
     private func logState() {
-        guard log.lines.isEmpty else { return }
+        guard !stateLogged else { return }
+        stateLogged = true
         log.log("device id: \(AppPushService.deviceId)")
         log.log("subscription: \(AppPushService.User.pushSubscription.id ?? "(not registered yet)")")
     }

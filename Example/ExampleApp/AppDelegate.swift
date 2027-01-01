@@ -12,6 +12,7 @@ import AppsOnAir_AppPush
 class AppDelegate: NSObject, UIApplicationDelegate, PushListener, NotificationClickListener {
 
     private var log: EventLog { EventLog.main }
+    private let inAppEvents = InAppEventLogger(log: .main)
 
     func application(
         _ application: UIApplication,
@@ -19,6 +20,7 @@ class AppDelegate: NSObject, UIApplicationDelegate, PushListener, NotificationCl
     ) -> Bool {
         // Set the log level BEFORE initialize() or the initialization logs themselves are lost.
         AppPushService.Debug.logLevel = .verbose
+        BackendLog.start(into: log)
 
         // BGTaskScheduler handlers must be registered before launch finishes.
         AppsOnAirBackgroundSync.registerHandlers()
@@ -34,6 +36,8 @@ class AppDelegate: NSObject, UIApplicationDelegate, PushListener, NotificationCl
         // Register before anything else so no callback is missed.
         AppPushService.setListener(self)
         AppPushService.Notifications.addClickListener(self)
+        AppPushService.InAppMessages.addLifecycleListener(inAppEvents)
+        AppPushService.InAppMessages.addClickListener(inAppEvents)
 
         // Here, not in a view: a silent push can wake a killed app with no UI.
         AppPushService.onSilentPushReceived = { [log] userInfo, completion in

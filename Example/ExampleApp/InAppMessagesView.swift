@@ -20,7 +20,7 @@ struct InAppMessagesView: View {
         VStack(spacing: 0) {
             Form {
                 Section {
-                    Text("Messages come from the AppsOnAir console. Messages with no trigger show when the app opens (once per session). For a triggered message, set its key and value here. Send test in the console shows a message on this device right away.")
+                    Text("Messages come from the AppsOnAir console. Messages with no trigger show when the app opens (once per app launch). For a triggered message, set its key and value here. Send test in the console shows a message on this device right away.")
                         .font(.footnote)
                         .foregroundStyle(.secondary)
                 }
@@ -115,10 +115,10 @@ struct InAppMessagesView: View {
 private final class InAppMessagesModel: ObservableObject {
 
     let log = EventLog()
-    private let listener: Listener
+    private let listener: InAppEventLogger
 
     init() {
-        listener = Listener(log: log)
+        listener = InAppEventLogger(log: log)
         AppPushService.InAppMessages.addLifecycleListener(listener)
         AppPushService.InAppMessages.addClickListener(listener)
         AppPushService.InAppMessages.setLocationPermissionHandler { [log] granted in
@@ -134,26 +134,6 @@ private final class InAppMessagesModel: ObservableObject {
         Task { @MainActor in
             AppPushService.InAppMessages.removeLifecycleListener(listener)
             AppPushService.InAppMessages.removeClickListener(listener)
-        }
-    }
-
-    private final class Listener: InAppLifecycleListener, InAppClickListener {
-        let log: EventLog
-        init(log: EventLog) { self.log = log }
-
-        func iamWillDisplay(event: InAppWillDisplayEvent) { log.log("willDisplay \(event.messageId)") }
-        func iamDidDisplay(event: InAppDisplayEvent) { log.log("didDisplay \(event.messageId)") }
-        func iamWillDismiss(event: InAppWillDismissEvent) { log.log("willDismiss \(event.messageId) reason=\(event.reason.rawValue)") }
-        func iamDidDismiss(event: InAppDidDismissEvent) { log.log("didDismiss \(event.messageId) reason=\(event.reason.rawValue)") }
-
-        func iamDidClick(event: InAppClickEvent) {
-            let r = event.result
-            let data = r.customData.mapValues { v -> String in
-                v.stringValue ?? v.intValue.map(String.init) ?? v.doubleValue.map { "\($0)" } ?? v.boolValue.map { "\($0)" } ?? "?"
-            }
-            log.log("click \(event.messageId) action=\(r.actionId) type=\(r.actionType.rawValue) url=\(r.url ?? "nil") "
-                + "target=\(r.urlTarget?.rawValue ?? "nil") page=\(r.pageId ?? "nil") custom=\(r.customName ?? "nil") "
-                + "data=\(data) closes=\(r.closingMessage)")
         }
     }
 }
