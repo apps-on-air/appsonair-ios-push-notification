@@ -145,8 +145,8 @@ final class IamDisplayEngineTests: XCTestCase {
         d.dismiss(reason)
     }
 
-    func testAppOpenOncePerSession() {
-        // item 34
+    /// Returning after a long time in the background is a new session, not a new app open.
+    func testAppOpenOncePerAppLaunch() {
         load([IamFixtures.message(id: "open", extra: #""redisplay":{"mode":"EVERY_TIME"}"#)])
         engine.onSessionStarted()
         XCTAssertEqual(engine.showingId, "open")
@@ -156,7 +156,49 @@ final class IamDisplayEngineTests: XCTestCase {
         clock.advance(1_000)
         XCTAssertEqual(displays.count, 1)
         engine.onSessionStarted()
-        XCTAssertEqual(displays.count, 2)
+        clock.advance(10_000)
+        XCTAssertEqual(displays.count, 1)
+        // Published since: this one has not been seen yet.
+        load([IamFixtures.message(id: "open", extra: #""redisplay":{"mode":"EVERY_TIME"}"#), IamFixtures.message(id: "new")])
+        XCTAssertEqual(engine.showingId, "new")
+    }
+
+    func testAppOpenMessageThatWasPreventedMayShowInTheNextSession() {
+        events.prevent = ["a"]
+        load([IamFixtures.message(id: "a")])
+        engine.onSessionStarted()
+        current!.appear()
+        events.prevent = []
+        engine.onSessionStarted()
+        clock.advance(1_000)
+        XCTAssertEqual(engine.showingId, "a")
+    }
+
+    func testUserLeft_closesTheirMessage_theNextOneStillShows_previewsStay() {
+        load([IamFixtures.message(id: "theirs"), IamFixtures.message(id: "z", extra: #""priority":5"#)])
+        engine.onSessionStarted()
+        let theirs = current!
+        XCTAssertEqual(theirs.message.id, "theirs")
+        theirs.appear()
+        engine.onUserLeft()
+        XCTAssertEqual(theirs.dismissedWith, .system)
+        clock.advance(1_000)
+        XCTAssertEqual(engine.showingId, "z")
+        engine.showPreview(IamFixtures.message(id: "p"))
+        clock.advance(1_000)
+        engine.onUserLeft()
+        XCTAssertEqual(engine.showingId, "p")
+    }
+
+    func testUserLeft_queuedMessageForThemNeverShows() {
+        load([IamFixtures.message(id: "a"), IamFixtures.message(id: "theirs", extra: #""priority":5"#)])
+        engine.onSessionStarted()
+        current!.appear()
+        eligibility.blocked["theirs"] = "not in the specific people list"
+        engine.onUserLeft()
+        clock.advance(5_000)
+        XCTAssertNil(engine.showingId)
+        XCTAssertEqual(displays.map { $0.message.id }, ["a"])
     }
 
     func testTimerOnlyMessageShowsOncePerSession() {
@@ -293,6 +335,46 @@ final class IamDisplayEngineTests: XCTestCase {
         XCTAssertEqual(displays.count, 1)
         XCTAssertNil(state["a"])
         XCTAssertTrue(events.log.contains("prevented:a"))
+    }
+
+    func testPreventedPreviewDoesNotSkipThePublishedMessage() {
+        load([IamFixtures.message(id: "a", extra: #""triggers":[[{"kind":"CUSTOM","property":"k","operator":"EXISTS"}]]"#)])
+        engine.onSessionStarted()
+        events.prevent = ["a"]
+        engine.showPreview(IamFixtures.message(id: "a"))
+        current!.appear()
+        XCTAssertTrue(events.log.contains("prevented:a"))
+        events.prevent = []
+        triggers.add("k", 1)
+        clock.advance(10_000)
+        XCTAssertEqual(engine.showingId, "a")
+        XCTAssertEqual(displays.last?.message.isPreview, false)
+    }
+
+    func testNewPreviewReplacesTheOneOnScreen() {
+        engine.onSessionStarted()
+        engine.showPreview(IamFixtures.message(id: "p1"))
+        current!.appear()
+        engine.showPreview(IamFixtures.message(id: "p2"))
+        XCTAssertEqual(displays[0].dismissedWith, .system)
+        clock.advance(1_000)
+        XCTAssertEqual(engine.showingId, "p2")
+        // The same message sent again, after an edit.
+        current!.appear()
+        engine.showPreview(IamFixtures.message(id: "p2", extra: #""priority":7"#))
+        clock.advance(1_000)
+        XCTAssertEqual(displays.count, 3)
+        XCTAssertEqual(displays.last?.message.delivery.priority, 7)
+        XCTAssertTrue(engine.queuedIds.isEmpty)
+    }
+
+    func testNewPreviewReplacesAWaitingOneButNotAPublishedMessage() {
+        load([IamFixtures.message(id: "a")])
+        window = false
+        engine.onSessionStarted()
+        engine.showPreview(IamFixtures.message(id: "p1"))
+        engine.showPreview(IamFixtures.message(id: "p2"))
+        XCTAssertEqual(engine.queuedIds, ["p2", "a"])
     }
 
     func testIamOffStopsEverything() {
@@ -544,6 +626,18 @@ final class IamDisplayEngineTests: XCTestCase {
         loadFile([IamFixtures.message(id: "fresh")])
         XCTAssertEqual(engine.showingId, "fresh")
         XCTAssertFalse(displays.contains { $0.message.id == "paused" })
+    }
+
+    /// Edited while the app was away: the queued old version goes, and the new one shows.
+    func testAppOpenNewerFileOnTheCdnAnEditedMessageStillShows() {
+        useEngineWithStartCheck()
+        loadFile([IamFixtures.message(id: "a", extra: #""priority":1"#)], fetchedAtMs: hourAgo)
+        engine.onSessionStarted()
+        pendingCheck?(.refresh)
+        clock.advance(300)
+        loadFile([IamFixtures.message(id: "a", extra: #""priority":2"#)])
+        XCTAssertEqual(engine.showingId, "a")
+        XCTAssertEqual(displays.last?.message.delivery.priority, 2)
     }
 
     func testAppOpenCheckNeverAnswersShowsFromTheSavedFileAfterTheLimit() {

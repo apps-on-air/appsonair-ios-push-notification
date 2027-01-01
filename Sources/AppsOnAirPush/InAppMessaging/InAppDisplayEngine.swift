@@ -230,13 +230,14 @@ final class IamDisplayEngine {
 
     // MARK: Inputs
 
-    /// A new session started (session manager): app-open messages may match once more.
+    /// A new session started (session manager). App-open messages that already showed stay away
+    /// until the app is killed and opened again; one that was never seen may match once more.
     func onSessionStarted() {
         sessionActive = true
         foregroundAccumMs = 0
         foregroundSince = uptime()
         foreground = true
-        appOpenHandled.removeAll()
+        appOpenHandled.formIntersection(lastShownSeq.keys)
         shownThisSession.removeAll()
         skippedThisSession.removeAll()
         preventedIds.removeAll()
@@ -270,7 +271,13 @@ final class IamDisplayEngine {
         if next.messages != nil { state.notePublished(Set(parsed.map { $0.id }), nowMs: wallClock()) }
         if !next.config.isIAMEnabled { return stopAll(.system, why: "IAM turned off") }
         let byId = Dictionary(parsed.map { ($0.id, $0) }, uniquingKeysWith: { a, _ in a })
-        queue.retain { $0.message.isPreview || byId[$0.message.id] == $0.message }
+        // Queued messages that are no longer published, or changed, go. They never showed, so a
+        // changed app-open message may queue again from the new file (as Android).
+        queue.retain { entry in
+            let kept = entry.message.isPreview || byId[entry.message.id] == entry.message
+            if !kept { appOpenHandled.remove(entry.message.id) }
+            return kept
+        }
         if holdForFreshFile {
             if let file = next.messages, file.meta.fetchedAtMs >= holdStartedWallMs { endFreshnessHold("messages file is current") }
             else { runFreshnessCheck() }
@@ -287,6 +294,16 @@ final class IamDisplayEngine {
     /// Consent withdrawn: nothing may show (M37).
     func onConsentWithdrawn() { stopAll(.system, why: "consent withdrawn") }
 
+    /// The logged-in user left (logout, or login as someone else): the message on screen closes,
+    /// and nothing picked for them shows any more. Queued messages stay: `pump()` checks their
+    /// audience again. Test previews belong to the device, not the user.
+    func onUserLeft() {
+        snapshot.config.specificPeopleMessageIds = []
+        guard let s = showing, !s.message.isPreview else { return }
+        debug("the user left — closing \(s.message.id).")
+        s.display.dismiss(.system)
+    }
+
     /// A window became available (scene activated).
     func onWindowAvailable() {
         windowWait?.cancel(); windowWait = nil
@@ -295,11 +312,13 @@ final class IamDisplayEngine {
 
     /// A test preview: shown at once, ignoring triggers, frequency, audience and `paused`. A
     /// message on screen closes with SYSTEM and is not requeued (open decision 18, as Android).
+    /// An earlier preview, on screen or waiting, makes way too: the newest test is the one to see.
     func showPreview(_ message: IamMessage) {
         var preview = message
         preview.isPreview = true
+        queue.retain { !$0.message.isPreview }
         queue.offer(preview, nowMs: uptime())
-        if let activeDisplay = showing, !activeDisplay.message.isPreview { activeDisplay.display.dismiss(.system) }
+        showing?.display.dismiss(.system)
         pump()
     }
 
@@ -356,7 +375,7 @@ final class IamDisplayEngine {
     /// Re-trigger rule (§8.5): after showing in this process, only a changed trigger key brings it back.
     private func mayShowAgain(_ m: IamMessage) -> Bool {
         let d = m.delivery
-        if d.isOnAppOpen { return true } // once per session through appOpenHandled
+        if d.isOnAppOpen { return true } // once per app launch through appOpenHandled
         guard let seq = lastShownSeq[m.id] else { return true }
         let keys = d.triggerKeys
         if !keys.isEmpty { return triggers.changed(since: seq, keys: keys) }
@@ -533,6 +552,8 @@ final class IamDisplayEngine {
     }
 
     fileprivate func relayPrevented(_ message: IamMessage) {
+        // A prevented test preview says nothing about the published message with the same id.
+        guard !message.isPreview else { return }
         preventedIds.insert(message.id)
         skippedThisSession.insert(message.id)
     }

@@ -195,6 +195,20 @@ final class IamControllerTests: XCTestCase {
         XCTAssertTrue(t.calls.allSatisfy { $0.contains("cdn1.test/app-details/app/") }, "\(t.calls)")
     }
 
+    func testUserLeftForgetsTheMessagesPickedForThem_onDiskToo() {
+        let dir = IamFixtures.tempDir()
+        let c = start(FakeCdnTransport(), dir: dir, consent: false)
+        c.applyConfig(["isInAppMessagingEnabled": .bool(true), "cdnDomains": .array([.string("cdn1.test")]),
+                       "isTestDevice": .bool(true), "specificPeopleMessageIds": .array([.string("m1")])], source: "test")
+        XCTAssertEqual(c.snapshot.config.specificPeopleMessageIds, ["m1"])
+        c.onUserLeft()
+        XCTAssertTrue(c.snapshot.config.specificPeopleMessageIds.isEmpty)
+        let saved = IamConfigStore(dir: dir, appId: "app").load()
+        XCTAssertEqual(saved?.specificPeopleMessageIds, [])
+        XCTAssertEqual(saved?.isTestDevice, true, "the rest stays")
+        XCTAssertEqual(saved?.cdnDomains, ["cdn1.test"])
+    }
+
     func testNoFetchWithoutConsent() async {
         let t = FakeCdnTransport()
         _ = start(t, dir: IamFixtures.tempDir(), consent: false)

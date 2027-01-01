@@ -53,6 +53,23 @@ final class IamEventQueueTests: XCTestCase {
         XCTAssertTrue(q.pending.isEmpty)
     }
 
+    func testSavedEventsAreHeldWithoutConsent() {
+        var consent = true
+        let q = IamEventQueue(dir: nil, subscriptionId: { "sub" }, sessionId: { "s" }, consent: { consent },
+                              schedule: clock.schedule, clock: { [unowned self] in self.clock.now },
+                              send: { [unowned self] path, body, done in self.sent.append((path, body)); self.pendingDone.append(done) })
+        q.enqueue(event())
+        q.enqueue(event(.dismiss))
+        consent = false
+        pendingDone[0](.success(nil))
+        q.flush()
+        XCTAssertEqual(sent.count, 1)
+        XCTAssertEqual(q.pending.count, 1)
+        consent = true
+        q.flush()
+        XCTAssertEqual(sent.count, 2)
+    }
+
     func testHeldWithoutSubscription() {
         // item 1: events were sent with a nil subscription id and lost.
         subscription = nil
@@ -239,6 +256,14 @@ final class IamPublicEventsTests: XCTestCase {
 @MainActor
 final class IamPreviewsTests: XCTestCase {
 
+    func testPreviewIdInAdditionalData() {
+        let key = IamPreviews.previewKey
+        XCTAssertEqual(IamPreviews.previewId(in: ["additional_data": [key: "pv_1"]]), "pv_1") // APNs
+        XCTAssertEqual(IamPreviews.previewId(in: ["additional_data": "{\"\(key)\":\"pv_2\"}"]), "pv_2")
+        XCTAssertNil(IamPreviews.previewId(in: ["additional_data": ["screen": "home"]]))
+        XCTAssertNil(IamPreviews.previewId(in: ["additional_data": "not json"]))
+    }
+
     func testPreviewPushFetchesAndShowsOnce() {
         var gets: [String] = []
         var shown: [IamMessage] = []
@@ -272,6 +297,50 @@ final class IamPreviewsTests: XCTestCase {
         _ = previews.handlePush([IamPreviews.previewKey: "b"])
         previews.onForeground()
         XCTAssertEqual(shown, 1)
+    }
+
+    private func item(_ id: String) -> IamJSON { IamFixtures.json(IamFixtures.messageJSON(id: id)) }
+
+    private func pending(_ list: [(String, String)]) -> IamJSON {
+        .object(["previews": .array(list.map { .object(["preview_id": .string($0.0), "expires_at": .string($0.1)]) })])
+    }
+
+    func testOnlyTheNewestPendingPreviewShows() {
+        var gets: [String] = []
+        var shown: [String] = []
+        let list = pending([("new", "2030-01-01T00:09:00Z"), ("old", "2030-01-01T00:01:00Z")])
+        let previews = IamPreviews(show: { shown.append($0.id) }, isForeground: { true }, get: { path, done in
+            gets.append(path)
+            done(.success(path.hasPrefix("subscriptions") ? list : self.item(path.hasSuffix("new") ? "m-new" : "m-old")))
+        }, subscriptionId: { "sid" }, isTestDevice: { true })
+        previews.checkPending()
+        XCTAssertEqual(shown, ["m-new"])
+        _ = previews.handlePush([IamPreviews.previewKey: "old"])
+        XCTAssertEqual(shown, ["m-new"], "an older test never comes back")
+        XCTAssertEqual(gets.count, 2)
+    }
+
+    func testAnOlderPendingPreviewShowsWhenTheNewestIsGone() {
+        var shown: [String] = []
+        let list = pending([("old", "2030-01-01T00:01:00Z"), ("new", "2030-01-01T00:09:00Z")])
+        let previews = IamPreviews(show: { shown.append($0.id) }, isForeground: { true }, get: { path, done in
+            if path.hasSuffix("new") { return done(.failure(code: 404, retryable: false, retryAfterMs: nil, message: "gone")) }
+            done(.success(path.hasPrefix("subscriptions") ? list : self.item("m-old")))
+        }, subscriptionId: { "sid" }, isTestDevice: { true })
+        previews.checkPending()
+        XCTAssertEqual(shown, ["m-old"])
+    }
+
+    func testAPreviewThatDownloadsLateDoesNotReplaceANewerOne() {
+        var shown: [String] = []
+        var answers: [String: @MainActor (IamApiResult) -> Void] = [:]
+        let previews = IamPreviews(show: { shown.append($0.id) }, isForeground: { true },
+                                   get: { path, done in answers[path] = done })
+        _ = previews.handlePush([IamPreviews.previewKey: "one"])
+        _ = previews.handlePush([IamPreviews.previewKey: "two"])
+        answers["in-app-messages/previews/two"]?(.success(item("m2")))
+        answers["in-app-messages/previews/one"]?(.success(item("m1")))
+        XCTAssertEqual(shown, ["m2"])
     }
 
     func testPendingCheckOnlyOnTestDeviceEveryTwoMinutes() {

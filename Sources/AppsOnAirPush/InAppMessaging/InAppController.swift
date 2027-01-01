@@ -108,6 +108,15 @@ final class IamController {
 
     // MARK: Hooks from the push core
 
+    /// The logged-in user left: forget the messages picked for them, on disk too, so they don't
+    /// show to the next user before the backend answers.
+    func onUserLeft() {
+        guard started, !snapshot.config.specificPeopleMessageIds.isEmpty else { return }
+        snapshot.config.specificPeopleMessageIds = []
+        configStore?.save(snapshot.config)
+        onSnapshot?(snapshot)
+    }
+
     /// A `/v1/subscriptions` or `/v1/sessions` response body.
     func applyConfig(_ body: [String: IamJSON], source: String) {
         guard started else { return }
@@ -378,6 +387,9 @@ final class IamPreviews {
 
     private var held: (message: IamMessage, receivedAt: Int)?
     private var handled: [String] = []
+    /// Previews are numbered as they are asked for: one that downloads late never replaces a newer one.
+    private var lastRequest = 0
+    private var newestReceived = 0
     private var pendingCheckInFlight = false
     private var lastPendingCheckMs = 0
 
@@ -404,11 +416,12 @@ final class IamPreviews {
         if let s = userInfo[previewKey] as? String, !s.trimmingCharacters(in: .whitespaces).isEmpty { return s }
         if let custom = userInfo["custom"] as? [String: Any], let s = custom[previewKey] as? String, !s.isEmpty { return s }
         if let data = userInfo["data"] as? [String: Any], let s = data[previewKey] as? String, !s.isEmpty { return s }
-        // Android commit 6a211f6: `additional_data` is a JSON-encoded string on some push providers.
-        if let additionalDataStr = userInfo["additional_data"] as? String,
-           let encoded = additionalDataStr.data(using: .utf8),
-           let parsed = try? JSONSerialization.jsonObject(with: encoded) as? [String: Any],
-           let s = parsed[previewKey] as? String, !s.isEmpty { return s }
+        // The backend puts it in `additional_data`: an object on APNs, a JSON string elsewhere.
+        var additional = userInfo["additional_data"] as? [String: Any]
+        if additional == nil, let text = userInfo["additional_data"] as? String {
+            additional = (try? JSONSerialization.jsonObject(with: Data(text.utf8))) as? [String: Any]
+        }
+        if let s = additional?[previewKey] as? String, !s.isEmpty { return s }
         return nil
     }
 
@@ -439,22 +452,45 @@ final class IamPreviews {
                 }
                 return
             }
-            for item in body?["previews"]?.array ?? [] {
+            var pending: [(id: String, expiresAt: String, index: Int)] = []
+            for (index, item) in (body?["previews"]?.array ?? []).enumerated() {
                 guard let id = item["preview_id"]?.string, Self.isValidId(id), !self.handled.contains(id) else { continue }
-                AppPushService.log("IAM: pending test preview \(id) found — fetching.", level: .info)
-                self.fetch(id)
+                pending.append((id, item["expires_at"]?.string ?? "", index))
             }
+            pending.sort { ($0.expiresAt, $0.index) < ($1.expiresAt, $1.index) }
+            self.fetchNewest(pending.map(\.id))
         }
     }
 
-    private func fetch(_ id: String) {
-        guard !handled.contains(id) else {
-            AppPushService.log("IAM: test preview \(id) already handled — skipped.", level: .debug)
-            return
+    /// Several tests waiting (oldest first): only the newest shows. An older one is used only when
+    /// the newer can't be.
+    private func fetchNewest(_ ids: [String]) {
+        guard let id = ids.last else { return }
+        let older = Array(ids.dropLast())
+        AppPushService.log("IAM: pending test preview \(id) found — fetching.", level: .info)
+        fetch(id) { [weak self] usable in
+            if usable { older.forEach { self?.markHandled($0) } } else { self?.fetchNewest(older) }
         }
+    }
+
+    private func markHandled(_ id: String) {
+        guard !handled.contains(id) else { return }
         handled.append(id)
         if handled.count > Self.maxHandled { handled.removeFirst() }
-        get("in-app-messages/previews/\(id)") { [weak self] result in self?.onFetched(id, result) }
+    }
+
+    private func fetch(_ id: String, done: @escaping @MainActor (_ usable: Bool) -> Void = { _ in }) {
+        guard !handled.contains(id) else {
+            AppPushService.log("IAM: test preview \(id) already handled — skipped.", level: .debug)
+            return done(true)
+        }
+        markHandled(id)
+        lastRequest += 1
+        let request = lastRequest
+        get("in-app-messages/previews/\(id)") { [weak self] result in
+            guard let self else { return }
+            done(self.onFetched(id, request, result))
+        }
     }
 
     func onForeground() {
@@ -464,31 +500,38 @@ final class IamPreviews {
         else { AppPushService.log("IAM: test preview \(h.message.id) expired while the app was in the background.", level: .info) }
     }
 
-    private func onFetched(_ id: String, _ result: IamApiResult) {
+    /// False when it can't be shown (not fetched, or not a valid message).
+    private func onFetched(_ id: String, _ request: Int, _ result: IamApiResult) -> Bool {
         guard case .success(let body) = result else {
             if case .failure(let code, _, _, let message) = result {
                 AppPushService.log("IAM: test preview \(id) could not be fetched (\(code)) — \(message)", level: .warn)
                 // Not shown: the next pending check may fetch it again (a 404 means it expired).
                 if code != 404 { handled.removeAll { $0 == id } }
             }
-            return
+            return false
         }
         // S6 returns the item itself; older drafts wrapped it in `in_app_message`.
         let wrapped = body?["in_app_message"]
         guard var item = (wrapped?.object != nil ? wrapped : (body?["id"] != nil ? body : nil))?.object else {
             AppPushService.log("IAM: test preview \(id) — response has no message.", level: .warn)
-            return
+            return false
         }
         item["is_preview"] = .bool(true)
         let parsed = IamMessageParser.parse(.object(item))
         guard var message = parsed.message else {
             AppPushService.log("IAM: test preview \(id) can't be shown — \(parsed.problems.joined(separator: "; "))", level: .warn)
-            return
+            return false
         }
+        guard request > newestReceived else {
+            AppPushService.log("IAM: test preview \(id) skipped — a newer one arrived first.", level: .debug)
+            return true
+        }
+        newestReceived = request
         message.isPreview = true
         message.delivery.startAtMs = nil
         message.delivery.endAtMs = nil
         if isForeground() { show(message) } else { held = (message, clock()) }
+        return true
     }
 }
 
@@ -548,7 +591,8 @@ final class IamRuntime {
         let state = IamDisplayState(dir: dir)
         let queue = IamEventQueue(dir: dir,
                                   subscriptionId: { AppPushService.subscriptionId },
-                                  sessionId: { AppPushService.shared.storage.sessionId })
+                                  sessionId: { AppPushService.shared.storage.sessionId },
+                                  consent: { AppPushService.hasConsent })
         events = queue
         let startCheck = appId.isEmpty ? nil : IamStartCheck(transport: IamController.shared.transport, appId: appId)
         let appVersion = self.appVersion
@@ -712,10 +756,16 @@ final class IamRuntime {
 
     func onConsentChanged(_ granted: Bool) {
         IamController.shared.onConsentChanged(granted)
-        if !granted { engine?.onConsentWithdrawn() }
+        if granted { events?.flush() } else { engine?.onConsentWithdrawn() }
     }
 
     func onLanguageChanged(_ language: String) { IamController.shared.onLanguageChanged(language) }
+
+    /// logout(), or login() as someone else.
+    func onUserLeft() {
+        engine?.onUserLeft()
+        IamController.shared.onUserLeft()
+    }
 
     /// From the push paths before anything else sees the push. True = it was a preview.
     func handlePreviewPush(_ userInfo: [AnyHashable: Any]) -> Bool {

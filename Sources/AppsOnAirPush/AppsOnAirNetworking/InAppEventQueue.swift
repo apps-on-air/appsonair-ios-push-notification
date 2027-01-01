@@ -44,14 +44,18 @@ enum IamApi {
             completion(.failure(code: 0, retryable: false, retryAfterMs: nil, message: "bad url"))
             return
         }
-        AppPushService.log("API: \(method) \(request.url?.absoluteString ?? path)", level: .verbose)
+        let sent = request.httpBody.flatMap { String(data: $0, encoding: .utf8) } ?? ""
+        AppPushService.log("API: → \(method) \(request.url?.absoluteString ?? path) body=\(sent)", level: .verbose)
         let transport = self.transport
         Task {
             let result: IamApiResult
             do {
                 let (data, response) = try await transport(request)
                 result = interpret(data: data, response: response)
+                let status = (response as? HTTPURLResponse)?.statusCode ?? 0
+                AppPushService.log("API: ← \(method) v1/\(path) HTTP \(status) response=\(String(data: data, encoding: .utf8) ?? "")", level: .verbose)
             } catch {
+                AppPushService.log("API: ← \(method) v1/\(path) failed: \(error.localizedDescription)", level: .verbose)
                 result = .failure(code: 0, retryable: true, retryAfterMs: nil, message: error.localizedDescription)
             }
             await MainActor.run { completion(result) }
@@ -153,6 +157,7 @@ struct IamEvent: Sendable, Equatable {
 ///   retry.
 /// - No subscription id yet: held until one exists (`flush()` when it is set).
 /// - Events enqueued while one is in flight are sent after it.
+/// - No consent: saved events are held, and sent only if consent is given again.
 @MainActor
 final class IamEventQueue {
 
@@ -166,6 +171,7 @@ final class IamEventQueue {
     private let url: URL?
     private let subscriptionId: () -> String?
     private let sessionId: () -> String?
+    private let consent: () -> Bool
     private let schedule: IamScheduler
     private let clock: () -> Int
     private let send: Sender
@@ -180,12 +186,14 @@ final class IamEventQueue {
     init(dir: URL?,
          subscriptionId: @escaping () -> String?,
          sessionId: @escaping () -> String?,
+         consent: @escaping () -> Bool = { true },
          schedule: @escaping IamScheduler = iamMainScheduler,
          clock: @escaping () -> Int = iamWallClockMs,
          send: @escaping Sender = { path, body, done in IamApi.send(method: "POST", path: path, body: body, completion: done) }) {
         url = dir?.appendingPathComponent("events.json")
         self.subscriptionId = subscriptionId
         self.sessionId = sessionId
+        self.consent = consent
         self.schedule = schedule
         self.clock = clock
         self.send = send
@@ -211,6 +219,10 @@ final class IamEventQueue {
     private func drain() {
         guard !inFlight, let event = events.first else { return }
         if clock() < waitUntil { return }
+        guard consent() else {
+            AppPushService.log("IAM: \(events.count) event(s) held — no consent.", level: .debug)
+            return
+        }
         guard let subscription = subscriptionId(), !subscription.isEmpty else {
             AppPushService.log("IAM: \(events.count) event(s) held — no subscription id yet.", level: .debug)
             return
