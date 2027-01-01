@@ -15,6 +15,8 @@ enum IamBridgeMessage: Equatable {
     case pageView(pageId: String)
     /// Only CLOSE_BUTTON comes from the page.
     case close
+    /// Escape key or VoiceOver's escape gesture inside the page.
+    case escape
     case error(message: String, fatal: Bool)
     case log(level: String, message: String)
 }
@@ -84,6 +86,8 @@ enum IamBridgeProtocol {
             return .ok(.pageView(pageId: pageId))
         case "close":
             return .ok(.close)
+        case "escape":
+            return .ok(.escape)
         case "error":
             return .ok(.error(message: text(payload, "message"), fatal: payload["fatal"]?.bool == true))
         case "log":
@@ -206,6 +210,40 @@ enum IamBridgeScript {
         return template.replacingOccurrences(of: "__AOA_INIT__", with: initJSON)
     }
 
+    /// Focuses the first visible heading or, in a page without one, the first visible text or
+    /// button, with no focus ring. A page that already focused something keeps its choice.
+    static let focusTitle = #"""
+(function () {
+  var active = document.activeElement;
+  if (active && active !== document.body && active !== document.documentElement) return;
+  function visible(e) {
+    return e.getClientRects().length > 0 && getComputedStyle(e).visibility !== 'hidden' && !e.closest('[aria-hidden="true"]');
+  }
+  function hasText(e) {
+    if (/^(SCRIPT|STYLE)$/.test(e.tagName)) return false;
+    if (e.matches('button,a[href],input,img[alt]:not([alt=""])')) return true;
+    return Array.prototype.some.call(e.childNodes, function (n) { return n.nodeType === 3 && /[^\s]/.test(n.data); });
+  }
+  function first(selector, test) {
+    return Array.prototype.filter.call(document.body.querySelectorAll(selector), function (e) { return visible(e) && test(e); })[0];
+  }
+  var start = first('h1,h2,h3,h4,h5,h6,[role="heading"]', function (e) { return e.textContent.trim() || e.getAttribute('aria-label'); }) ||
+    first('*', hasText);
+  if (!start) return;
+  if (start.tabIndex < 0) {
+    start.setAttribute('tabindex', '-1');
+    start.style.outline = 'none';
+  }
+  start.focus({ preventScroll: true });
+  // VoiceOver settles on the page's first element after the message opens: bring it back to the title.
+  setTimeout(function () {
+    if (document.activeElement !== start) return;
+    start.blur();
+    start.focus({ preventScroll: true });
+  }, 600);
+})();
+"""#
+
     private static let template = """
 (function () {
   'use strict';
@@ -243,7 +281,9 @@ enum IamBridgeScript {
     var h = document.documentElement;
     if (!h || (theme !== 'light' && theme !== 'dark')) return;
     h.setAttribute('data-aoa-theme', theme);
-    h.style.colorScheme = theme;
+    // Only a page that handles themes itself follows dark (see IamHtmlDocument).
+    var scheme = document.querySelector('meta[name="color-scheme"]');
+    if (!scheme || scheme.content !== 'light') h.style.colorScheme = theme;
   }
   // The safe area as CSS variables on <html>, kept current, so a page can pad without a script:
   // right: calc(var(--aoa-safe-right) + 8px). In px; 0 outside full screen.
@@ -325,6 +365,10 @@ enum IamBridgeScript {
     if (event) { if (event.__aoaHandled) return; try { event.__aoaHandled = true; } catch (e) {} }
     api.click(id);
   }
+  // The Escape key, and VoiceOver's two-finger scrub, which WebKit gives to the page as one.
+  window.addEventListener('keydown', function (event) {
+    if (event.key === 'Escape' && !event.defaultPrevented) send('escape', {});
+  });
   document.addEventListener('click', function (event) {
     var id = labelOf(event.target);
     if (!id) return;
@@ -346,7 +390,14 @@ enum IamBridgeScript {
     Object.defineProperty(window, 'OneSignalIamApi', { value: oneSignal, writable: false, configurable: false });
   }
 
-  function deliverInit() { emit('init', INIT); }
+  // A page's own viewport tag replaces the SDK's: keep it from zooming the message.
+  function lockZoom() {
+    var tags = document.querySelectorAll('meta[name="viewport"]'), tag = tags[tags.length - 1];
+    if (tag) tag.content = tag.content.split(',').filter(function (part) {
+      return part.trim() && !/^\\s*(minimum-scale|maximum-scale|user-scalable)\\s*=/i.test(part);
+    }).concat('maximum-scale=1', 'user-scalable=no').join(',');
+  }
+  function deliverInit() { lockZoom(); emit('init', INIT); }
   if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', deliverInit);
   else deliverInit();
 })();
@@ -372,6 +423,8 @@ enum IamHtmlDocument {
 
     private static let htmlTag = try! NSRegularExpression(pattern: "<html(\\s[^>]*)?>", options: .caseInsensitive)
     private static let headTag = try! NSRegularExpression(pattern: "<head(\\s[^>]*)?>", options: .caseInsensitive)
+    /// A page that mentions any of these handles light and dark itself.
+    private static let themeAware = try! NSRegularExpression(pattern: "data-aoa-theme|prefers-color-scheme|color-scheme", options: .caseInsensitive)
     private static let doctype = try! NSRegularExpression(pattern: "^\\s*<!doctype[^>]*>", options: .caseInsensitive)
     private static let themeAttr = try! NSRegularExpression(pattern: "\\sdata-aoa-theme\\s*=\\s*(\"[^\"]*\"|'[^']*'|[^\\s>]+)", options: .caseInsensitive)
 
@@ -379,9 +432,11 @@ enum IamHtmlDocument {
         let safeTheme = theme == "dark" ? "dark" : "light"
         // The viewport first: without one WKWebView lays the page out 980 px wide. A page's own
         // viewport tag comes later and wins.
+        // Any other page stays light: dark defaults would turn its uncoloured text white.
+        let isThemeAware = themeAware.firstMatch(in: html, range: NSRange(html.startIndex..., in: html)) != nil
         let injected = "<meta name=\"viewport\" content=\"\(viewport)\">" +
             "<meta http-equiv=\"Content-Security-Policy\" content=\"\(csp)\">" +
-            "<meta name=\"color-scheme\" content=\"light dark\">" +
+            "<meta name=\"color-scheme\" content=\"\(isThemeAware ? "light dark" : "light")\">" +
             "<script>\(bootstrap)</script>"
         let ns = html as NSString
         let full = NSRange(location: 0, length: ns.length)
@@ -434,6 +489,7 @@ protocol IamRenderListener: AnyObject {
     /// First view of `pageId` in this display (the first page is reported with `rendered`).
     func onPageView(pageId: String)
     func onCloseRequested()
+    func onEscapeRequested()
     func onRenderFailed(_ failure: IamRenderFailure, detail: String)
 }
 
@@ -511,6 +567,7 @@ final class IamRenderSession {
         case .action(let id, let page): listener?.onAction(actionId: id, pageId: page)
         case .pageView(let page): if pagesSeen.insert(page).inserted { listener?.onPageView(pageId: page) }
         case .close: listener?.onCloseRequested()
+        case .escape: listener?.onEscapeRequested()
         // A fatal error after rendered is logged only (open decision 9: as Android).
         case .error(let text, _): AppPushService.log("IAM page error: \(text)", level: .debug)
         case .log: break

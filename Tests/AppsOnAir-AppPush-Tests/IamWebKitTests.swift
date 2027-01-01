@@ -24,6 +24,7 @@ final class IamWebKitTests: XCTestCase {
         func onAction(actionId: String, pageId: String?) { log.append("action:\(actionId):\(pageId ?? "-")"); onEvent?() }
         func onPageView(pageId: String) { log.append("page:\(pageId)"); onEvent?() }
         func onCloseRequested() { log.append("close"); onEvent?() }
+        func onEscapeRequested() { log.append("escape"); onEvent?() }
         func onRenderFailed(_ failure: IamRenderFailure, detail: String) { log.append("failed:\(failure.rawValue):\(detail)"); onEvent?() }
     }
 
@@ -136,6 +137,82 @@ final class IamWebKitTests: XCTestCase {
         _ = load(page, listener: listener, into: web)
         waitFor(listener) { $0.contains { $0.hasPrefix("rendered:") } }
         XCTAssertFalse(listener.log.contains { $0.hasPrefix("failed:") }, "\(listener.log)")
+    }
+
+    func testMutedVideoMayAutoplayButSoundNeedsATap() {
+        let web = IamWebView()
+        XCTAssertEqual(web.view.configuration.mediaTypesRequiringUserActionForPlayback, .audio)
+        web.destroy()
+    }
+
+    /// Runs once, whichever of the drawing and the time limit comes first.
+    func testAfterPaintRunsOnce() {
+        let listener = Listener()
+        let (web, _) = load(page, listener: listener)
+        waitFor(listener) { $0.contains { $0.hasPrefix("rendered") } }
+        var painted = 0, late = 0
+        web.afterPaint(timeoutMs: 30_000) { painted += 1 }
+        XCTAssertEqual(painted, 0)
+        XCTAssertTrue(waitUntil { painted > 0 }, "the page was never reported as drawn")
+        web.afterPaint(timeoutMs: 0) { late += 1 }
+        XCTAssertTrue(waitUntil { late > 0 })
+        RunLoop.main.run(until: Date().addingTimeInterval(0.5))
+        XCTAssertEqual([painted, late], [1, 1])
+        web.destroy()
+        var afterDestroy = false
+        web.afterPaint { afterDestroy = true }
+        XCTAssertTrue(afterDestroy)
+    }
+
+    func testFocusTitleSkipsTheCloseButton() {
+        let listener = Listener()
+        let html = page.replacingOccurrences(of: "<body>", with: "<body><button aria-label='Close'>x</button><h1 id='title'>Hello</h1>")
+        XCTAssertNotEqual(html, page)
+        let (web, _) = load(html, listener: listener)
+        waitFor(listener) { $0.contains { $0.hasPrefix("rendered:") } }
+        web.focusTitle()
+        var focused: String?
+        web.view.evaluateJavaScript("document.activeElement.id") { r, _ in focused = r as? String }
+        XCTAssertTrue(waitUntil { focused != nil })
+        XCTAssertEqual(focused, "title")
+        web.destroy()
+    }
+
+    func testEscapeKeyReachesTheSdk() {
+        let listener = Listener()
+        let (web, _) = load(page, listener: listener)
+        waitFor(listener) { $0.contains { $0.hasPrefix("rendered:") } }
+        web.view.evaluateJavaScript("document.body.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }))")
+        waitFor(listener) { $0.contains("escape") }
+        web.destroy()
+    }
+
+    func testPageCannotTurnZoomOn() {
+        let listener = Listener()
+        let html = page.replacingOccurrences(of: "<head>", with: "<head><meta name='viewport' content='width=device-width, maximum-scale=5, user-scalable=yes'>")
+        XCTAssertNotEqual(html, page)
+        let (web, _) = load(html, listener: listener)
+        waitFor(listener) { $0.contains { $0.hasPrefix("rendered:") } }
+        var content: String?
+        web.view.evaluateJavaScript("[...document.querySelectorAll('meta[name=viewport]')].pop().content") { r, _ in content = r as? String }
+        XCTAssertTrue(waitUntil { content != nil })
+        XCTAssertEqual(content, "width=device-width,maximum-scale=1,user-scalable=no")
+        web.destroy()
+    }
+
+    /// A message replaced while it was still loading: the next one used to be blocked and time out.
+    func testMessageLoadedWhileThePreviousOneWasLoadingRenders() {
+        let web = IamWebView()
+        attachToWindow(web)
+        let first = Listener(), second = Listener()
+        _ = load(page, listener: first, into: web)
+        web.reset()
+        attachToWindow(web)
+        _ = load(page, listener: second, into: web)
+        waitFor(second) { $0.contains { $0.hasPrefix("rendered:") } }
+        XCTAssertFalse(second.log.contains { $0.hasPrefix("failed:") }, "\(second.log)")
+        XCTAssertEqual(first.log, [])
+        web.destroy()
     }
 
     func testRenderedHeightIsContentNotFrame_andTapReachesSdk() {

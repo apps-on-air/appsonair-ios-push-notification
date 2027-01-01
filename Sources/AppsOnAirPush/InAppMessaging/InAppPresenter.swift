@@ -66,6 +66,8 @@ protocol IamContainerDelegate: AnyObject {
     func containerDidAppear()
     func containerEnvironmentChanged()
     func containerThemeChanged()
+    /// VoiceOver was moved into the message.
+    func containerScreenReaderEntered()
 }
 
 /// Lays the message out in the SDK window (items 48, 53–57). No native close button and no
@@ -298,8 +300,17 @@ final class IamContainerViewController: UIViewController {
             self.card.alpha = 1
         }, completion: { _ in
             completion()
-            UIAccessibility.post(notification: self.blocksApp ? .screenChanged : .layoutChanged, argument: self.card)
+            self.moveScreenReaderIn()
         })
+    }
+
+    /// The app is hidden from VoiceOver under a blocking message, so VoiceOver is brought here. A
+    /// banner is only announced and leaves it where the user is (as Android).
+    private func moveScreenReaderIn() {
+        guard view.window != nil else { return }
+        guard blocksApp else { return UIAccessibility.post(notification: .announcement, argument: "In-app message") }
+        UIAccessibility.post(notification: .screenChanged, argument: card)
+        if UIAccessibility.isVoiceOverRunning { delegate?.containerScreenReaderEntered() }
     }
 
     func animateOut(completion: @escaping () -> Void) {
@@ -395,7 +406,7 @@ final class IamContainerViewController: UIViewController {
 
 /// Shows one message (master §8.6, §8.8): its own window, the HTML renderer, the action
 /// executor and the auto-dismiss timer. The window is attached at full size and invisible; the
-/// card appears only after `rendered` and the app's `willDisplay`.
+/// card appears only after `rendered`, once the page is drawn, and the app's `willDisplay`.
 @MainActor
 final class IamPresenter: NSObject, IamDisplay, IamRenderListener, IamActionHost, IamContainerDelegate {
 
@@ -414,6 +425,8 @@ final class IamPresenter: NSObject, IamDisplay, IamRenderListener, IamActionHost
     private enum Phase { case idle, loading, showing, dismissing, gone }
     private var phase = Phase.idle
     private var displayed = false
+    /// Pages opened after `rendered` but before the reveal, reported once the message is displayed.
+    private var earlyPageViews: [String] = []
 
     // Auto-dismiss (item 58).
     private var autoTimer: Timer?
@@ -476,7 +489,9 @@ final class IamPresenter: NSObject, IamDisplay, IamRenderListener, IamActionHost
         switch phase {
         case .idle, .gone, .dismissing: return
         case .loading:
-            // Never seen: no animation, no willDismiss.
+            // Never seen: no animation. willDismiss reaches an app that was told willDisplay.
+            phase = .dismissing
+            listener.onWillDismiss(message, reason: reason)
             teardown(reason)
         case .showing:
             phase = .dismissing
@@ -512,8 +527,16 @@ final class IamPresenter: NSObject, IamDisplay, IamRenderListener, IamActionHost
     // MARK: IamRenderListener
 
     func onRendered(height: Int, pageId: String?) {
-        guard phase == .loading, let container, let window else { return }
+        guard phase == .loading, let container else { return }
         container.setContentHeight(height, animated: false)
+        // The card must have something to show before it animates in: revealed at once, the
+        // backdrop faded in alone and the card popped in after it.
+        renderer?.afterPaint { [weak self] in self?.reveal(pageId: pageId) }
+    }
+
+    private func reveal(pageId: String?) {
+        // Closed or failed while the page was being drawn.
+        guard phase == .loading, let container, let window else { return }
         guard listener.onWillDisplay(message) else {
             // Only a real preventDefault skips it for the session: if willDisplay also dismissed
             // it (paused, consent), that dismiss already ended it (item 81).
@@ -539,6 +562,9 @@ final class IamPresenter: NSObject, IamDisplay, IamRenderListener, IamActionHost
         guard phase == .showing else { return }
         // The first page is the one `rendered` names; no guessing (item 78).
         if let pageId { listener.onPageView(message, pageId: pageId) }
+        let early = earlyPageViews
+        earlyPageViews = []
+        early.forEach { listener.onPageView(message, pageId: $0) }
         container.animateIn { [weak self] in
             guard let self, self.phase == .showing else { return }
             self.startAutoDismiss()
@@ -556,8 +582,13 @@ final class IamPresenter: NSObject, IamDisplay, IamRenderListener, IamActionHost
     }
 
     func onPageView(pageId: String) {
+        if phase == .loading { return earlyPageViews.append(pageId) }
         guard phase == .showing else { return }
         listener.onPageView(message, pageId: pageId)
+    }
+
+    func onEscapeRequested() {
+        _ = container?.accessibilityPerformEscape()
     }
 
     func onCloseRequested() {
@@ -567,6 +598,10 @@ final class IamPresenter: NSObject, IamDisplay, IamRenderListener, IamActionHost
     func onRenderFailed(_ failure: IamRenderFailure, detail: String) {
         guard phase != .gone else { return }
         listener.onError(message, code: failure.errorCode, detail: "render failed (\(failure.rawValue)): \(detail)")
+        if phase == .loading || phase == .showing {
+            phase = .dismissing
+            listener.onWillDismiss(message, reason: .system)
+        }
         teardown(.system)
     }
 
@@ -591,6 +626,11 @@ final class IamPresenter: NSObject, IamDisplay, IamRenderListener, IamActionHost
     /// once nothing is presented on the container any more.
     func containerDidAppear() {
         if overlayUp && container?.presentedViewController == nil { overlayChanged(isUp: false) }
+    }
+
+    func containerScreenReaderEntered() {
+        guard phase == .showing else { return }
+        renderer?.focusTitle()
     }
 
     func containerEnvironmentChanged() {

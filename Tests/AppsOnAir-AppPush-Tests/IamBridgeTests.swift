@@ -73,6 +73,13 @@ final class IamHtmlDocumentTests: XCTestCase {
         XCTAssertTrue(IamHtmlDocument.csp.contains("connect-src 'none'"))
     }
 
+    func testOnlyAThemeAwarePageGetsDarkDefaults() {
+        let plain = IamHtmlDocument.prepare("<p style=\"background:#fff\">hi</p>", bootstrap: "B", theme: "dark")
+        XCTAssertTrue(plain.contains("<meta name=\"color-scheme\" content=\"light\">"))
+        let aware = IamHtmlDocument.prepare("<style>@media (Prefers-Color-Scheme: dark) {}</style>", bootstrap: "B", theme: "dark")
+        XCTAssertTrue(aware.contains("<meta name=\"color-scheme\" content=\"light dark\">"))
+    }
+
     func testFragmentWrapped() {
         let doc = IamHtmlDocument.prepare("<div>hi</div>", bootstrap: "B", theme: "light")
         XCTAssertTrue(doc.hasPrefix("<!doctype html><html data-aoa-theme=\"light\"><head><meta name=\"viewport\""))
@@ -105,6 +112,7 @@ final class IamRenderSessionTests: XCTestCase {
         func onAction(actionId: String, pageId: String?) { log.append("action:\(actionId)") }
         func onPageView(pageId: String) { log.append("page:\(pageId)") }
         func onCloseRequested() { log.append("close") }
+        func onEscapeRequested() { log.append("escape") }
         func onRenderFailed(_ failure: IamRenderFailure, detail: String) { self.failure = failure }
     }
 

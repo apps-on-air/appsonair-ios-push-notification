@@ -23,6 +23,7 @@ final class IamWebView: NSObject {
     /// The one main-frame load the SDK started and has not seen yet: its URL. A newer load
     /// replaces it, so a superseded load can't leave a spare permission (item 79).
     private var expectedLoad: URL?
+    private var loadCount = 0
     static let blankURL = URL(string: "about:blank")!
     private(set) var isDestroyed = false
 
@@ -30,7 +31,8 @@ final class IamWebView: NSObject {
         let configuration = WKWebViewConfiguration()
         configuration.websiteDataStore = .nonPersistent()
         configuration.allowsInlineMediaPlayback = true
-        configuration.mediaTypesRequiringUserActionForPlayback = .all
+        // A muted video may start by itself (as on Android); sound always needs a tap.
+        configuration.mediaTypesRequiringUserActionForPlayback = .audio
         configuration.preferences.javaScriptCanOpenWindowsAutomatically = false
         configuration.dataDetectorTypes = []
         configuration.userContentController = WKUserContentController()
@@ -55,9 +57,13 @@ final class IamWebView: NSObject {
     func load(_ preparedHtml: String, session: IamRenderSession) {
         guard !isDestroyed else { return }
         self.session = session
-        expectedLoad = IamHtmlDocument.baseURL
+        // Its own URL: the late policy check of a message replaced while it was still loading
+        // must not use up this one's allowed navigation, which left it to time out.
+        loadCount += 1
+        let url = IamHtmlDocument.baseURL.appendingPathComponent("\(loadCount)")
+        expectedLoad = url
         session.start()
-        view.loadHTMLString(preparedHtml, baseURL: IamHtmlDocument.baseURL)
+        view.loadHTMLString(preparedHtml, baseURL: url)
     }
 
     /// Loads an empty page. WebKit starts its web-content process on a view's first load, which
@@ -84,6 +90,36 @@ final class IamWebView: NSObject {
 
     /// Background / foreground / closing: tell the page (it pauses media when hidden).
     func setVisible(_ visible: Bool) { send(IamBridgeProtocol.visibility(visible)) }
+
+    /// VoiceOver came to the message: start at its title instead of the close button.
+    func focusTitle() {
+        guard !isDestroyed else { return }
+        view.evaluateJavaScript(IamBridgeScript.focusTitle, completionHandler: nil)
+    }
+
+    /// Calls `done` once when what the page shows now is on screen, or after `timeoutMs`. A page
+    /// can report `rendered` before WebKit has drawn it, by hundreds of ms on a cold start.
+    /// The 1 px snapshot is only the public way to wait for that (`afterScreenUpdates`).
+    func afterPaint(timeoutMs: Int = IamWebView.paintTimeoutMs, schedule: IamScheduler = iamMainScheduler,
+                    _ done: @escaping @MainActor () -> Void) {
+        guard !isDestroyed else { return done() }
+        var finished = false
+        var timeout: IamCancellable?
+        let finish: @MainActor () -> Void = {
+            guard !finished else { return }
+            finished = true
+            timeout?.cancel()
+            done()
+        }
+        timeout = schedule(timeoutMs, finish)
+        let configuration = WKSnapshotConfiguration()
+        configuration.rect = CGRect(x: 0, y: 0, width: 1, height: 1)
+        configuration.snapshotWidth = 1
+        configuration.afterScreenUpdates = true
+        view.takeSnapshot(with: configuration) { _, _ in finish() }
+    }
+
+    static let paintTimeoutMs = 1_000
 
     /// Ends the current message and blanks the page, keeping the WebView for the next one.
     func reset() {
@@ -329,6 +365,11 @@ final class IamHtmlRenderer: IamRenderListener {
     func nextPage() { webView?.send(IamBridgeProtocol.nextPage()) }
     func setTheme(_ theme: String) { webView?.send(IamBridgeProtocol.theme(theme)) }
     func setVisible(_ visible: Bool) { webView?.setVisible(visible) }
+    func focusTitle() { webView?.focusTitle() }
+    func afterPaint(_ done: @escaping @MainActor () -> Void) {
+        guard let webView else { return done() }
+        webView.afterPaint(done)
+    }
 
     /// The message is closing: the page is ignored from now on. The WebView goes back to the pool
     /// for the next message: a new one costs WebKit a content process start (seconds when cold).
@@ -349,6 +390,7 @@ final class IamHtmlRenderer: IamRenderListener {
     func onAction(actionId: String, pageId: String?) { listener?.onAction(actionId: actionId, pageId: pageId) }
     func onPageView(pageId: String) { listener?.onPageView(pageId: pageId) }
     func onCloseRequested() { listener?.onCloseRequested() }
+    func onEscapeRequested() { listener?.onEscapeRequested() }
     func onRenderFailed(_ failure: IamRenderFailure, detail: String) {
         // Never reused after a failure: its page or process may be in any state.
         if let w = webView { pool.release(w, keep: false) }
